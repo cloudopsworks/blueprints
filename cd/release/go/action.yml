@@ -83,7 +83,7 @@ runs:
         source_path: ${{ inputs.source_path }}
 
     - name: Setup Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v7
       with:
         token: ${{ inputs.token }}
         go-version: ${{ inputs.golang_version }}

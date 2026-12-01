@@ -269,7 +269,7 @@ runs:
 
     # Setup .Net SDK for builds
     - name: Set .Net SDK
-      uses: actions/setup-dotnet@v4
+      uses: actions/setup-dotnet@v6
       env:
         NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
       with:

@@ -30,7 +30,7 @@ runs:
   using: 'composite'
   steps:
     - name: Download Flutter build artifacts
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v8
       with:
         pattern: ${{ inputs.artifacts_pattern }}
         path: .flutter-release-downloads

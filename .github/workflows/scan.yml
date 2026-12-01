@@ -129,7 +129,7 @@ jobs:
     if: (github.actor != 'dependabot[bot]')
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # 'actions' is the only CodeQL-supported language in this repository,
       # it analyzes the workflows and composite actions under .github/ and ci/ cd/

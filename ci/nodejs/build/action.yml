@@ -189,7 +189,7 @@ runs:
 
     # Setup Node JS for builds with version provided
     - name: Set Node Version
-      uses: actions/setup-node@v6
+      uses: actions/setup-node@v7
       with:
         node-version: "${{ steps.node_version.outputs.result }}"
         check-latest: true
@@ -202,7 +202,7 @@ runs:
 
 #    # Cache all NPM packages
 #    - name: Cache NPM packages
-#      uses: actions/cache@v5
+#      uses: actions/cache@v6
 #      with:
 #        cache: 'npm'
 #        key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json','**/npm-shrinkwrap.json') }}
