@@ -322,7 +322,7 @@ runs:
 
 # Cache provided by setup-rust
 #    - name: Cache
-#      uses: actions/cache@v5
+#      uses: actions/cache@v6
 #      with:
 #        path: |
 #          ~/.cargo/registry

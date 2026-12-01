@@ -27,7 +27,7 @@ runs:
   using: 'composite'
   steps:
     - name: Restore Cache
-      uses: actions/cache/restore@v5
+      uses: actions/cache/restore@v6
       id: cache
       with:
         path: .cloudopsworks_wf
@@ -200,7 +200,7 @@ runs:
         touch .cloudopsworks_wf/.check-module-version
 
     - name: Save Cache
-      uses: actions/cache/save@v5
+      uses: actions/cache/save@v6
       id: cache_save
       if: ${{ steps.cache.outputs.cache-hit != 'true' }}
       with:

@@ -75,7 +75,7 @@ runs:
   using: 'composite'
   steps:
     - name: Setup Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@v7
       with:
         token: ${{ inputs.token }}
         check-latest: true

@@ -72,14 +72,14 @@ runs:
         echo "result=$ret" >> $GITHUB_OUTPUT
 
     - name: Restore Pipeline Artifacts
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v8
       if: ${{ inputs.artifacts_name != '' && inputs.unlock != 'true' && inputs.destroy != 'true' }}
       with:
         name: ${{ inputs.artifacts_name }}_${{ steps.android_normalized.outputs.result }}
         path: ${{ inputs.blueprint_path }}/devicefarms/aws/release
 
     - name: Restore Target BuildPipeline Artifacts
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v8
       if: ${{ inputs.artifacts_name != '' && inputs.unlock != 'true' && inputs.destroy != 'true' }}
       with:
         name: source_artifacts_target_${{ steps.android_normalized.outputs.result }}

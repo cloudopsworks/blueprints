@@ -38,7 +38,7 @@ runs:
     # Split the semgrep_excludes into tokens and return as the result for each token prepended with --exclude xxx
     # eg: --exclude aaa --exclude bbb options
     - name: Download tarball image
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v8
       with:
         pattern: docker-image*
         path: ${{ inputs.source_path }}

@@ -1205,7 +1205,7 @@ This action checks the Pull Request and labels it
 | `token` | The Github token | true | `` |
 
 #### What it performs
-- Uses: actions/labeler@v6
+- Uses: actions/labeler@v7
 - test
 - Get Automatic Environment
 - Get Reviewers count

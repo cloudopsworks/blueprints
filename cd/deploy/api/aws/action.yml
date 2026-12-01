@@ -90,7 +90,7 @@ runs:
         mkdir -p "${INPUTS_BLUEPRINT_PATH}/terraform/aws/apigw"
 
     - name: Download API Artifacts
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v8
       if: ${{ inputs.unlock != 'true' && inputs.destroy != 'true' }}
       with:
         name: ${{ inputs.artifacts_name }}
