@@ -14,6 +14,22 @@ inputs:
     description: 'The path to the source code'
     required: false
     default: 'source'
+  expected_cloud:
+    description: Provider resolved by the job calling this protected native deployment
+    required: false
+    default: ''
+  expected_cloud_type:
+    description: Target resolved by the job calling this protected native deployment
+    required: false
+    default: ''
+  expected_deployment_name:
+    description: Deployment environment selected by the job calling this protected native deployment
+    required: false
+    default: ''
+  publication_preview:
+    description: Whether this is registry publication for an existing pull-request preview
+    required: false
+    default: 'false'
 outputs:
   environment:
     description: 'The environment to use for the build'
@@ -93,6 +109,9 @@ outputs:
   container_enabled:
     description: 'The container enabled flag'
     value: ${{ steps.deploy_target.outputs.container_enabled }}
+  deployment_image_required:
+    description: 'Whether this Azure or DigitalOcean release consumes a registry image (independent of PR previews)'
+    value: ${{ steps.release_image.outputs.result || 'false' }}
   blue_green_enabled:
     description: 'The blue-green deployment enabled flag'
     value: ${{ steps.blue_green.outputs.result }}
@@ -165,11 +184,9 @@ runs:
     # Get the cloud entry from .cloudopsworks/vars/inputs-global.yaml as plain text
     - name: Resolve deployment target
       id: deploy_target
-      shell: bash
-      env:
-        ACTION_DIR: ${{ github.action_path }}
-        SOURCE_PATH: ${{ inputs.source_path }}
-      run: python3 "$ACTION_DIR/../common/deploy-target/target.py" "$SOURCE_PATH/.cloudopsworks/vars/inputs-global.yaml"
+      uses: ./bp/ci/common/deploy-target
+      with:
+        source_path: ${{ inputs.source_path }}
 
     # Get the apis enabled from .cloudopsworks/cloudopsworks-ci.yaml as plain text
     - name: Get APIs Enabled
@@ -333,27 +350,59 @@ runs:
         fi
         echo "result=$fexist" >> $GITHUB_OUTPUT
 
+    - name: Resolve registry requirement for the selected deployment
+      id: release_image
+      if: steps.check_env_file.outputs.result == 'true' && (steps.deploy_target.outputs.cloud == 'AZURE' || steps.deploy_target.outputs.cloud == 'DIGITALOCEAN')
+      uses: actions/github-script@v9
+      env:
+        SOURCE: ${{ inputs.source_path }}
+        CLOUD: ${{ steps.deploy_target.outputs.cloud }}
+        KIND: ${{ steps.deploy_target.outputs.cloud_type }}
+        ENVIRONMENT: ${{ steps.workspace.outputs.workspace }}
+      with:
+        result-encoding: string
+        script: |
+          const { CLOUD, KIND, SOURCE, ENVIRONMENT } = process.env;
+          if (CLOUD !== 'AZURE' || KIND !== 'webapp') {
+            return ['kubernetes', 'containerapp', 'appplatform'].includes(KIND);
+          }
+          if (!/^[a-z0-9][a-z0-9_.-]*$/i.test(ENVIRONMENT) || ENVIRONMENT.includes('..')) throw new Error('Invalid environment');
+          const dir = require('path').join(SOURCE, '.cloudopsworks/vars');
+          const {stdout} = await exec.getExecOutput('yq', ['eval-all', '-r',
+            '. as $file ireduce ({}; . * $file) | .azure.webapp.artifact_mode // "package"',
+            dir + '/inputs-global.yaml', dir + '/inputs-' + ENVIRONMENT + '.yaml'], {silent: true});
+          const mode = stdout.trim();
+          if (!['package', 'image'].includes(mode)) throw new Error('Invalid Azure Web App artifact_mode');
+          return mode === 'image';
+
     # Get the blue_green marker from the inputs-<environment>.yaml file
     - name: Get Blue/Green Setting
       id: blue_green
       shell: bash
-      if: steps.check_env_file.outputs.result == 'true'
+      if: steps.check_env_file.outputs.result == 'true' && steps.deploy_target.outputs.cloud != 'AZURE' && steps.deploy_target.outputs.cloud != 'DIGITALOCEAN'
       working-directory: ${{ inputs.source_path }}
       env:
         STEPS_WORKSPACE_WORKSPACE: ${{ steps.workspace.outputs.workspace }}
-        CLOUD: ${{ steps.deploy_target.outputs.cloud }}
       run: |
-        FILE=".cloudopsworks/vars/inputs-${STEPS_WORKSPACE_WORKSPACE}.yaml"
-        if [[ "$CLOUD" == AZURE || "$CLOUD" == DIGITALOCEAN ]]; then
-          RET=$(yq -I=0 '(.blue_green != null) and (.blue_green != false) and (.blue_green.enabled != false)' "$FILE")
-          if [[ "$RET" == true ]]; then
-            echo "::error::Blueprint blue/green is not supported for $CLOUD deployment targets"
-            exit 1
-          fi
-        else
-          RET=$(yq -I=0 '.blue_green and true' "$FILE")
-        fi
+        RET=$(yq -I=0 '.blue_green and true' ".cloudopsworks/vars/inputs-${STEPS_WORKSPACE_WORKSPACE}.yaml")
         echo "result=$RET" >> $GITHUB_OUTPUT
+
+    - name: Reject unsupported native blue/green
+      if: steps.check_env_file.outputs.result == 'true' && (steps.deploy_target.outputs.cloud == 'AZURE' || steps.deploy_target.outputs.cloud == 'DIGITALOCEAN')
+      uses: actions/github-script@v9
+      env:
+        SOURCE: ${{ inputs.source_path }}
+        WORKSPACE: ${{ steps.workspace.outputs.workspace }}
+        CLOUD: ${{ steps.deploy_target.outputs.cloud }}
+      with:
+        script: |
+          const { SOURCE, WORKSPACE, CLOUD } = process.env;
+          const file = require('node:path').join(SOURCE, '.cloudopsworks/vars', `inputs-${WORKSPACE}.yaml`);
+          const {stdout} = await exec.getExecOutput('yq', ['-o=json', '.blue_green', file], {silent: true});
+          const setting = JSON.parse(stdout);
+          if (setting !== null && setting !== false && setting.enabled !== false) {
+            throw new Error(`Blueprint blue/green is not supported for ${CLOUD} deployment targets`);
+          }
 
     # Get the AWS Region value from the inputs-<environment>.yaml file
     - name: Set the appropriate values for REGION
@@ -575,3 +624,40 @@ runs:
       run: |
         RET=$(yq -I=0 '.jira.project_id // ""' .cloudopsworks/vars/inputs-global.yaml)
         echo "result=$RET" >> $GITHUB_OUTPUT
+
+    - name: Validate native deployment selection
+      if: inputs.expected_cloud != '' && (inputs.expected_cloud == 'AZURE' || inputs.expected_cloud == 'DIGITALOCEAN' || steps.deploy_target.outputs.cloud == 'AZURE' || steps.deploy_target.outputs.cloud == 'DIGITALOCEAN')
+      uses: actions/github-script@v9
+      env:
+        EXPECTED_CLOUD: ${{ inputs.expected_cloud }}
+        EXPECTED_CLOUD_TYPE: ${{ inputs.expected_cloud_type }}
+        EXPECTED_DEPLOYMENT_NAME: ${{ inputs.expected_deployment_name }}
+        PUBLICATION_PREVIEW: ${{ inputs.publication_preview }}
+        CONFIGURED_CLOUD: ${{ steps.deploy_target.outputs.cloud }}
+        CONFIGURED_CLOUD_TYPE: ${{ steps.deploy_target.outputs.cloud_type }}
+        CONFIGURED_DEPLOYMENT_NAME: ${{ steps.workspace.outputs.deploymentName }}
+        DISABLED: ${{ steps.deployment_disabled.outputs.result }}
+        LIBRARY: ${{ steps.is_library.outputs.result }}
+        PREVIEW_ENABLED: ${{ steps.has_preview.outputs.result }}
+        SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+      with:
+        script: |
+          const vars = process.env;
+          const preview = vars.PUBLICATION_PREVIEW;
+          const event = vars.GITHUB_EVENT_NAME;
+          if (preview === 'true' && event === 'pull_request') {
+            if (vars.SAME_REPOSITORY !== 'true' || vars.PREVIEW_ENABLED !== 'true') {
+              core.setFailed('Native registry previews require a same-repository pull request and enabled preview configuration.');
+              return;
+            }
+          } else if (preview !== 'false' || !['push', 'create', 'workflow_dispatch'].includes(event)) {
+            core.setFailed('Unsupported event or preview flag for the requested deployment.');
+            return;
+          }
+          if (vars.EXPECTED_CLOUD !== vars.CONFIGURED_CLOUD ||
+              vars.EXPECTED_CLOUD_TYPE !== vars.CONFIGURED_CLOUD_TYPE ||
+              !vars.CONFIGURED_CLOUD_TYPE || vars.CONFIGURED_CLOUD_TYPE === 'none' ||
+              !vars.EXPECTED_DEPLOYMENT_NAME || vars.EXPECTED_DEPLOYMENT_NAME !== vars.CONFIGURED_DEPLOYMENT_NAME ||
+              vars.DISABLED !== 'false' || vars.LIBRARY === 'true') {
+            core.setFailed('Native deployment target does not match the enabled deployment configuration.');
+          }

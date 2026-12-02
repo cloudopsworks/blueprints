@@ -28,8 +28,14 @@ same-repository pull request. Their tags cannot replace release tags.
   `.cloudopsworks/vars/apigw/apis-<environment>.yaml` and uses a state key
   separate from the primary application.
 - Set a relative `azure.artifact_path` or `digitalocean.artifact_path` for
-  package/static targets. The reusable build workflow transfers exactly that
-  output. For APIM, use committed `azure.apim.openapi_path` and the matching
+  package/static targets. The existing code-build job uploads exactly that
+  output. Azure static builds must include the configured
+  `index_document` (default `index.html`) and `error_404_document` if set.
+  DigitalOcean Spaces builds require `index.html` at the output root; use
+  portable file paths with only letters, digits, underscores, hyphens, and
+  non-leading dots in each component. Leading-dot paths such as
+  `.well-known/security.txt` are unsupported for Spaces.
+  For APIM, use committed `azure.apim.openapi_path` and the matching
   `content_format` for YAML, OpenAPI JSON, or Swagger JSON.
 - Kubernetes uses `.cloudopsworks/vars/helm/values-<environment>.yaml`.
   Preview uses `.cloudopsworks/vars/preview/{inputs,values}.yaml`. Custom
@@ -69,9 +75,11 @@ same-repository pull request. Their tags cannot replace release tags.
 
 ## Operations
 
-The provider composites run Terragrunt with OpenTofu by default, or Terraform
-when selected. They apply only the saved plan and recheck the staged artifact
-and plan before apply. The job logs a count of resource actions, not the
+The existing deploy, preview, PR-close, destroy and unlock jobs call the cloud-specific
+Blueprint actions alongside AWS and GCP. Each action stages the standard YAML files
+in its cloud/target Terragrunt root and uses the existing IaC setup. It runs
+OpenTofu by default, or Terraform when selected, and applies only the saved plan
+after verifying its digest. The job logs a count of resource actions, not the
 sensitive plan, and cleans its temporary files. Destroy also uses a saved
 plan and does not download a release artifact. Unlock requires manual dispatch
 for one state and an exact lock ID, after confirming the previous job stopped.

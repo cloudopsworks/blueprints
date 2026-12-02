@@ -1,0 +1,105 @@
+name: Resolve Deployment Target
+description: Normalize the application's cloud and deployment selectors for CI and scan jobs.
+inputs:
+  source_path:
+    description: Path to the application checkout
+    default: source
+outputs:
+  cloud:
+    description: Configured cloud provider
+    value: ${{ steps.target.outputs.cloud }}
+  cloud_type:
+    description: Normalized deployment type
+    value: ${{ steps.target.outputs.cloud_type }}
+  container_enabled:
+    description: Whether this build needs a container for deployment or preview
+    value: ${{ steps.target.outputs.container_enabled }}
+runs:
+  using: composite
+  steps:
+    - name: Read deployment selectors
+      id: target
+      uses: actions/github-script@v9
+      env:
+        SOURCE_PATH: ${{ inputs.source_path }}
+      with:
+        script: |
+          const path = require('node:path');
+          const file = path.resolve(process.env.SOURCE_PATH, '.cloudopsworks/vars/inputs-global.yaml');
+          const {stdout} = await exec.getExecOutput('yq', ['-o=json', '.', file], {silent: true});
+          const config = JSON.parse(stdout);
+          const isMapping = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+          if (!isMapping(config)) throw new Error('Expected a deployment configuration mapping');
+
+          let cloud = config.cloud || 'null';
+          let kind = config.cloud_type || 'null';
+          if (typeof cloud !== 'string' || typeof kind !== 'string') {
+            throw new Error('cloud and cloud_type must be strings');
+          }
+          const output = (provider, target, container) => {
+            core.setOutput('cloud', provider);
+            core.setOutput('cloud_type', target);
+            core.setOutput('container_enabled', container);
+          };
+          // Pristine application templates show choices, not a selected provider.
+          if (/^[a-zA-Z0-9_-]+(?: *\| *[a-zA-Z0-9_-]+)+$/.test(cloud)) {
+            output('NONE', 'none', false);
+            return;
+          }
+          if (!/^[a-zA-Z0-9_-]+$/.test(cloud) || !/^[a-zA-Z0-9_| -]+$/.test(kind)) {
+            throw new Error('Invalid cloud or cloud_type selector');
+          }
+          cloud = cloud.toUpperCase();
+          const preview = config.preview || {};
+          const apis = config.apis || {};
+          if (!isMapping(preview) || !isMapping(apis)) throw new Error('preview and apis must be mappings');
+
+          const azure = {
+            aks: 'kubernetes', k8s: 'kubernetes', kubernetes: 'kubernetes',
+            webapp: 'webapp', function: 'function', functions: 'function',
+            containerapp: 'containerapp', containerapps: 'containerapp', static: 'static', apim: 'apim',
+          };
+          const digitalocean = {
+            doks: 'kubernetes', k8s: 'kubernetes', kubernetes: 'kubernetes',
+            appplatform: 'appplatform', static: 'static',
+          };
+          const noTarget = ['none', 'null'].includes(kind);
+          if (cloud === 'DIGITALOCEAN') {
+            const unsupported = {
+              Functions: ['function', 'functions', 'lambda'],
+              'API gateway policies': ['apim', 'apigw', 'apigateway', 'api_gateway', 'api-gateway'],
+              'device testing': ['android', 'ios', 'devicefarm', 'device-farm', 'device_farm',
+                'firebase-test-lab', 'firebasetestlab', 'flutter', 'fluttermobile', 'mobile', 'xcode', 'androidsdk'],
+            };
+            for (const [feature, aliases] of Object.entries(unsupported)) {
+              if (aliases.includes(kind)) throw new Error(`DigitalOcean ${feature} is unsupported`);
+            }
+            if (noTarget && ['flutter', 'android', 'xcode', 'device_testing'].some(key => config[key] != null)) {
+              throw new Error('DigitalOcean device testing is unsupported');
+            }
+            if (apis.enabled === true) throw new Error('DigitalOcean API gateway policies are unsupported (apis.enabled)');
+          }
+
+          if (cloud === 'AZURE' || cloud === 'DIGITALOCEAN') {
+            const flags = {blue_green: 'blue/green', gitops: 'GitOps', argocd: 'Argo CD', argo_cd: 'Argo CD'};
+            for (const [key, feature] of Object.entries(flags)) {
+              const value = config[key];
+              if (value && (!isMapping(value) || (Object.keys(value).length > 0 && value.enabled !== false))) {
+                throw new Error(`Blueprint ${feature} is unsupported for ${cloud} deployment targets`);
+              }
+            }
+            if (noTarget) {
+              output(cloud, 'none', false);
+              return;
+            }
+            const targets = cloud === 'AZURE' ? azure : digitalocean;
+            if (!Object.hasOwn(targets, kind)) throw new Error(`Unsupported ${cloud} deployment target ${kind}`);
+            kind = targets[kind];
+            output(cloud, kind, ['kubernetes', 'containerapp', 'appplatform', 'webapp'].includes(kind) ||
+              preview.enabled === true);
+            return;
+          }
+
+          if (['eks', 'gke', 'aks', 'k8s'].includes(kind)) kind = 'kubernetes';
+          output(cloud, kind, kind === 'kubernetes' || (cloud === 'GCP' && kind === 'cloudrun') ||
+            preview.enabled === true);

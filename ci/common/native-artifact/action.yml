@@ -13,25 +13,48 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Stage selected output
-      id: stage
-      shell: bash
+    - name: Locate the configured package or static output
+      id: output
+      uses: actions/github-script@v9
       env:
-        DEPLOY_CLOUD: ${{ inputs.cloud }}
-        DEPLOY_KIND: ${{ inputs.cloud_type }}
-        DEPLOY_ENV: ${{ inputs.environment }}
-      run: python3 "$GITHUB_ACTION_PATH/stage.py"
-    - name: Upload selected output
-      if: steps.stage.outputs.directory != ''
+        CLOUD: ${{ inputs.cloud }}
+        KIND: ${{ inputs.cloud_type }}
+        ENVIRONMENT: ${{ inputs.environment }}
+      with:
+        script: |
+          const { CLOUD, KIND, ENVIRONMENT } = process.env;
+          if (!(CLOUD === 'AZURE' && ['webapp', 'function', 'static'].includes(KIND)) &&
+              !(CLOUD === 'DIGITALOCEAN' && KIND === 'static')) return;
+          if (!/^[A-Za-z0-9_.-]+$/.test(ENVIRONMENT) || ['.', '..'].includes(ENVIRONMENT)) throw new Error('Invalid environment');
+          const path = require('node:path');
+          const fs = require('node:fs/promises');
+          const source = await fs.realpath(path.join(process.env.GITHUB_WORKSPACE, 'source'));
+          const dir = path.join(source, '.cloudopsworks/vars');
+          const {stdout} = await exec.getExecOutput('yq', ['eval-all', '-o=json',
+            '. as $file ireduce ({}; . * $file)', path.join(dir, 'inputs-global.yaml'),
+            path.join(dir, 'inputs-' + ENVIRONMENT + '.yaml')], {silent: true});
+          const config = JSON.parse(stdout)[CLOUD.toLowerCase()] || {};
+          if (KIND === 'webapp' && config.webapp?.artifact_mode === 'image') return;
+          const selected = config.artifact_path;
+          if (typeof selected !== 'string' || !/^[a-z0-9_-][a-z0-9_.-]*(?:\/[a-z0-9_-][a-z0-9_.-]*)*$/i.test(selected)) {
+            throw new Error('Select a repository-relative built ZIP or static directory, not a glob');
+          }
+          const output = path.join(source, selected);
+          if (await fs.realpath(output) !== output) throw new Error('Artifact path cannot contain links');
+          if (KIND === 'static') {
+            const { verifyStaticArtifact } = require(path.join(process.env.GITHUB_WORKSPACE,
+              'bp/cd/deploy/common/deployment-inputs.cjs'));
+            await verifyStaticArtifact(output, CLOUD.toLowerCase(), config.static);
+          } else if (!(await fs.stat(output)).isFile() || !output.toLowerCase().endsWith('.zip')) {
+            throw new Error('The application build must produce its deployable ZIP');
+          }
+          core.setOutput('path', output);
+
+    - name: Upload build output
+      if: steps.output.outputs.path != ''
       uses: actions/upload-artifact@v7
       with:
         name: native_deployment_artifact
-        path: ${{ steps.stage.outputs.directory }}
+        path: ${{ steps.output.outputs.path }}
         if-no-files-found: error
         include-hidden-files: true
-    - name: Remove temporary copy
-      if: always() && steps.stage.outputs.directory != ''
-      shell: bash
-      env:
-        STAGING: ${{ steps.stage.outputs.directory }}
-      run: '[[ "$STAGING" == "$RUNNER_TEMP"/native-artifact-* ]] && rm -rf -- "$STAGING"'

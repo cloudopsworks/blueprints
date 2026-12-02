@@ -1,0 +1,227 @@
+// Data helpers for the direct Azure and DigitalOcean Blueprint actions. No cloud or IaC commands.
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const slug = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
+const requireSafe = (ok, message) => { if (!ok) throw new Error(message); };
+const safeSlug = (text) => slug.test(text) && !text.includes('..');
+const within = async (root, input) => {
+  requireSafe(typeof input === 'string' && input && !input.includes('\\') &&
+    !path.isAbsolute(input) && !input.split('/').some((part) => part === '..' || part === '.'),
+    'Input paths must be checkout-relative');
+  const full = path.resolve(root, input);
+  requireSafe((await fs.realpath(full)) === full && full.startsWith(root + path.sep),
+    'Input path escaped its directory or used a symlink');
+  return full;
+};
+const readYaml = async (exec, file) => {
+  const { stdout } = await exec.getExecOutput('yq', ['eval', '-o=json', '.', file], { silent: true });
+  const data = JSON.parse(stdout);
+  requireSafe(data && typeof data === 'object' && !Array.isArray(data), 'Expected a YAML mapping');
+  return data;
+};
+const normalize = (target) => ({
+  aks: 'kubernetes', doks: 'kubernetes', k8s: 'kubernetes',
+  functions: 'function', containerapps: 'containerapp'
+})[target] || target;
+
+const blockers = (data) => data.blue_green || ['gitops', 'argocd', 'argo_cd'].some((key) => data[key] === true || data[key]?.enabled);
+
+async function readApplication(exec, env) {
+  const workspace = await fs.realpath(env.GITHUB_WORKSPACE);
+  const source = await within(workspace, env.DEPLOY_SOURCE);
+  const blueprint = await within(workspace, env.DEPLOY_BLUEPRINT);
+  const config = await within(source, '.cloudopsworks/vars');
+  const global = await readYaml(exec, await within(config, 'inputs-global.yaml'));
+  return { source, blueprint, config, global };
+}
+
+function releaseOperation(env, context) {
+  requireSafe(!env.DEPLOY_QUALIFIER, 'Native blue/green qualifiers are unsupported');
+  requireSafe(['tofu', 'terraform'].includes(env.TG_TF_PATH), 'Unsupported Terraform engine');
+  requireSafe(['true', 'false'].includes(env.DEPLOY_DESTROY) && ['true', 'false'].includes(env.DEPLOY_UNLOCK) &&
+    !(env.DEPLOY_DESTROY === 'true' && env.DEPLOY_UNLOCK === 'true'), 'Choose exactly one operation');
+  const operation = env.DEPLOY_DESTROY === 'true' ? 'destroy' : env.DEPLOY_UNLOCK === 'true' ? 'unlock' : 'deploy';
+  if (operation === 'unlock') {
+    requireSafe(context.eventName === 'workflow_dispatch' && uuid.test(env.DEPLOY_LOCK),
+      'Force unlock requires manual dispatch and an exact lock ID');
+  } else {
+    requireSafe(!env.DEPLOY_LOCK, 'A lock ID is only valid for force unlock');
+  }
+  requireSafe(safeSlug(env.DEPLOY_ENVIRONMENT) && safeSlug(env.DEPLOY_RELEASE) &&
+    env.DEPLOY_NAME.split('/').length <= 3 && env.DEPLOY_NAME.split('/').every(safeSlug) &&
+    /^[1-9][0-9]*$/.test(env.GITHUB_REPOSITORY_ID), 'Invalid deployment identity');
+  return operation;
+}
+
+async function mergeYaml(exec, files) {
+  const { stdout } = await exec.getExecOutput('yq',
+    ['eval-all', '-o=json', '. as $item ireduce ({}; . * $item)', ...files], { silent: true });
+  const data = JSON.parse(stdout);
+  requireSafe(data && typeof data === 'object' && !Array.isArray(data), 'Expected merged YAML mapping');
+  return data;
+}
+
+async function readInputs(exec, application, overlay, provider, operation, preview) {
+  const { config, global } = application;
+  const overlayFile = await within(config, overlay);
+  const overlayData = await readYaml(exec, overlayFile);
+  requireSafe(!overlayData.cloud || typeof overlayData.cloud === 'string' && overlayData.cloud.toLowerCase() === provider,
+    'An environment overlay cannot select a different provider');
+  const inputs = await mergeYaml(exec, [path.join(config, 'inputs-global.yaml'), overlayFile]);
+  requireSafe(!blockers(global) && !blockers(inputs), 'Native blue/green and GitOps are unsupported');
+  if (!preview && operation === 'deploy') {
+    requireSafe(inputs.disable_deploy !== true, 'Deployment is disabled for the selected configuration');
+  }
+  return inputs;
+}
+
+async function readState(exec, directory, provider, text) {
+  const stateFile = path.join(directory, 'state.yaml');
+  await fs.writeFile(stateFile, text, { mode: 0o600 });
+  let state = await readYaml(exec, stateFile);
+  const backend = provider === 'azure' ? 'azurerm' : 'spaces';
+  if (Object.keys(state).length === 1 && state[backend] && typeof state[backend] === 'object') {
+    requireSafe(!Object.hasOwn(state[backend], 'type'), 'Nested backend type must not be overridden');
+    state = { ...state[backend], type: backend };
+  }
+  const expectedState = provider === 'azure' ? {
+    resource_group_name: /^[A-Za-z0-9_.()-]{1,90}$/, storage_account_name: /^[a-z0-9]{3,24}$/,
+    container_name: /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/
+  } : { region: /^[a-z]{2,5}[1-9][0-9]?$/, bucket: /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/ };
+  requireSafe(state.type === backend && Object.keys(state).length === Object.keys(expectedState).length + 1 &&
+    Object.entries(expectedState).every(([key, rule]) => typeof state[key] === 'string' && rule.test(state[key])),
+    'Invalid backend configuration; no credential fields are accepted');
+  return state;
+}
+
+async function readHelm(exec, application, inputs, settings, scratch, name, environment, preview) {
+  const { source, blueprint, config, global } = application;
+  let chart = settings.chart || inputs.helm_chart_name || inputs.helm_chart;
+  let repo = settings.chart_repository || inputs.chart_repository || inputs.helm_repo_url;
+  if (!repo && typeof chart === 'string' && chart.startsWith('oci://')) {
+    const boundary = chart.lastIndexOf('/');
+    requireSafe(boundary > 'oci://'.length, 'An OCI chart requires a registry and package');
+    repo = chart.slice(0, boundary);
+    chart = chart.slice(boundary + 1);
+  }
+  if (repo || chart?.startsWith('oci://')) {
+    requireSafe(!repo || /^(https|oci):\/\/[^\s]+$/.test(repo), 'Invalid Helm repository');
+    requireSafe(chart && /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?$/.test(
+      settings.chart_version || inputs.chart_version || inputs.helm_chart_version || ''),
+      'Remote chart requires an exact version');
+  }
+  if (repo) requireSafe(typeof chart === 'string' && /^[A-Za-z0-9_.-]+$/.test(chart),
+    'A remote chart requires a package name');
+  const selectedChart = repo ? chart :
+    inputs.helm_chart_path || chart ? await within(source, inputs.helm_chart_path || chart) :
+    await within(blueprint, 'kubernetes/helm/charts');
+  const primaryValues = await within(config, preview ? 'preview/values.yaml' :
+    'helm/values-' + environment + '.yaml');
+  const valuesFiles = [];
+  for (const relative of settings.values_files || []) valuesFiles.push(await within(source, relative));
+  const inlineValues = settings.values || [];
+  for (const [index, value] of inlineValues.entries()) {
+    requireSafe(typeof value === 'string', 'Helm values must be YAML strings');
+    const file = path.join(scratch, 'helm-' + index + '.yaml');
+    await fs.writeFile(file, value, { mode: 0o600 });
+    valuesFiles.push(file);
+  }
+  valuesFiles.push(primaryValues);
+  const values = await mergeYaml(exec, valuesFiles);
+  const overrides = { ...inputs.helm_values_overrides, ...settings.values_overrides };
+  if (preview && global.preview.domain) {
+    requireSafe(/^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)+$/.test(global.preview.domain),
+      'Invalid preview DNS domain');
+    const host = name + '.' + global.preview.domain;
+    Object.assign(overrides, { 'ingress.host': host, 'ingress.rules[0].host': host,
+      'ingress.tls.secretName': name + '-tls', 'ingress.tls.enabled': true });
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    const fields = key.match(/(?:\\.|[^.\[\]\\])+|\[\d+\]/g)?.map((part) =>
+      part.startsWith('[') ? Number(part.slice(1, -1)) : part.replace(/\\(.)/g, '$1'));
+    requireSafe(fields?.length && fields.every((part) => typeof part === 'number' ? part < 1000 :
+      !['__proto__', 'prototype', 'constructor'].includes(part)), 'Invalid Helm override path');
+    let parent = values;
+    for (const [index, part] of fields.entries()) {
+      if (index === fields.length - 1) parent[part] = value;
+      else {
+        const next = typeof fields[index + 1] === 'number' ? [] : {};
+        if (!parent[part] || typeof parent[part] !== 'object' || Array.isArray(parent[part]) !== Array.isArray(next)) {
+          parent[part] = next;
+        }
+        parent = parent[part];
+      }
+    }
+  }
+  return { chart: selectedChart, repository: repo?.replace(/\/$/, '') || '', values };
+}
+
+function resolveRelease(env, application, inputs, provider, preview, target, operation, name) {
+  const { global } = application;
+  const globalNative = global[provider] || {};
+  const localNative = inputs[provider] || {};
+  const settings = { ...globalNative[target], ...localNative[target] };
+  const mode = ({kubernetes:'image', containerapp:'image', appplatform:'image', function:'package',
+    apim:'openapi', static:'static', webapp:settings.artifact_mode || 'package'})[target];
+  requireSafe(target !== 'webapp' || ['package', 'image'].includes(mode), 'Unsupported Azure Web App artifact mode');
+  requireSafe(operation !== 'deploy' || mode !== 'image' ||
+    /^[a-z0-9][a-z0-9.-]+(?::[0-9]+)?\/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$/.test(env.DEPLOY_IMAGE),
+    'A published digest is required for an image deployment');
+  const cluster = settings.cluster_name || localNative.cluster_name || inputs.cluster_name ||
+    globalNative.cluster_name || global.cluster_name || env.DEPLOY_CLUSTER;
+  const clusterId = settings.cluster_id || localNative.cluster_id || globalNative.cluster_id || cluster;
+  const group = settings.resource_group || localNative.resource_group || globalNative.resource_group || env.AZURE_RG || '';
+  const namespace = preview ? name : settings.namespace || inputs.namespace || global.namespace || '';
+  if (target === 'kubernetes') {
+    const dns = /^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$/;
+    requireSafe(dns.test(name) && name.length <= 53 && dns.test(namespace) && namespace.length <= 63,
+      'Invalid Helm release name or Kubernetes namespace');
+    requireSafe(operation === 'unlock' || /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(clusterId || ''),
+      'Invalid Kubernetes cluster name');
+    requireSafe(operation === 'unlock' || provider !== 'azure' || /^[a-zA-Z0-9_.()-]{1,90}$/.test(group),
+      'Invalid AKS resource group');
+  }
+  return { namespace, resourceGroup: group, cluster, clusterId, settings, mode };
+}
+
+async function resolveArtifact(env, source, scratch, provider, settings, inputs, global, operation, mode) {
+  if (operation !== 'deploy' || !['package', 'static', 'openapi'].includes(mode)) return '';
+  const artifact = env.DEPLOY_ARTIFACT || (mode === 'openapi' && settings.openapi_path) ||
+    inputs[provider]?.artifact_path || global[provider]?.artifact_path || '';
+  requireSafe(typeof artifact === 'string' && artifact, 'Set the required relative deployment artifact path');
+  if (mode === 'openapi') return within(source, artifact);
+  requireSafe(/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(artifact) &&
+    !artifact.split('/').some((part) => ['.', '..'].includes(part)), 'Invalid deployment artifact path');
+  return mode === 'static' ? path.join(scratch, 'build_artifacts') :
+    path.join(scratch, 'build_artifacts', path.basename(artifact));
+}
+
+async function verifyStaticArtifact(directory, provider, settings = {}) {
+  requireSafe((await fs.stat(directory)).isDirectory(), 'Expected a static artifact directory');
+  const portable = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
+  const required = new Set(provider === 'azure' ?
+    [settings.index_document ?? 'index.html', settings.error_404_document].filter(value => value != null) :
+    ['index.html']);
+  const pending = [''];
+  while (pending.length) {
+    const base = pending.pop();
+    for (const entry of await fs.readdir(path.join(directory, base), { withFileTypes: true })) {
+      const relative = base ? base + '/' + entry.name : entry.name;
+      requireSafe((entry.isFile() || entry.isDirectory()) &&
+        !['.git', '.terraform', '.github'].includes(entry.name) && !/^\.env(?:\.|$)/.test(entry.name),
+        'Refusing local environment data or non-regular files in the static build');
+      // The Spaces module validates uploaded file paths, not empty directories.
+      if (entry.isDirectory()) pending.push(relative);
+      else {
+        requireSafe(provider !== 'digitalocean' || relative.split('/').every(part => portable.test(part)),
+          'DigitalOcean Spaces static files must use portable paths without leading-dot components');
+        required.delete(relative);
+      }
+    }
+  }
+  requireSafe(required.size === 0, 'Static build is missing required documents: ' + [...required].join(', '));
+}
+
+module.exports = { requireSafe, uuid, within, normalize, readApplication, releaseOperation, readInputs,
+  readState, resolveRelease, resolveArtifact, readHelm, verifyStaticArtifact };

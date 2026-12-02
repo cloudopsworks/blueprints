@@ -197,11 +197,9 @@ runs:
         } >> "${GITHUB_OUTPUT}"
     - name: Resolve deployment target
       id: deploy_target
-      shell: bash
-      env:
-        ACTION_DIR: ${{ github.action_path }}
-        SOURCE_PATH: ${{ inputs.source_path }}
-      run: python3 "$ACTION_DIR/../../common/deploy-target/target.py" "$SOURCE_PATH/.cloudopsworks/vars/inputs-global.yaml"
+      uses: ./bp/ci/common/deploy-target
+      with:
+        source_path: ${{ inputs.source_path }}
 
     # Get preview enabled
     - name: Get pipeline preview enabled

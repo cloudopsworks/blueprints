@@ -99,32 +99,287 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: ./bp/cd/deploy/common/provider
+    - name: IAC Setup
+      uses: ./bp/cd/deploy/common/iac
       with:
-        provider: AZURE
-        stage: preview
-        cloud_type: ${{ inputs.cloud_type }}
-        token: ${{ inputs.token }}
-        terraform_state_conf: ${{ inputs.terraform_state_conf }}
-        release_name: ${{ inputs.release_name }}
-        release_version: ${{ inputs.release_version }}
-        environment: ${{ inputs.environment }}
-        deployment_name: ${{ inputs.deployment_name }}
-        project_key: ${{ inputs.project_key }}
-        qualifier: ${{ inputs.qualifier }}
-        destroy: ${{ inputs.destroy }}
-        unlock: ${{ inputs.unlock }}
-        lock_id: ${{ inputs.lock_id }}
         source_path: ${{ inputs.source_path }}
         blueprint_path: ${{ inputs.blueprint_path }}
-        image: ${{ inputs.image }}
-        artifact_path: ${{ inputs.artifact_path }}
-        artifacts_name: ${{ inputs.artifacts_name }}
-        pull_request_name: ${{ inputs.pull_request_name }}
-        cluster_name: ${{ inputs.cluster_name }}
-        iac_engine: ${{ inputs.iac_engine }}
+        token: ${{ inputs.token }}
+
+    - name: Set up Terraform when selected
+      if: inputs.iac_engine == 'terraform'
+      uses: hashicorp/setup-terraform@v3
+      with:
         terraform_version: ${{ inputs.terraform_version }}
-        azure_service_id: ${{ inputs.azure_service_id }}
-        azure_tenant_id: ${{ inputs.azure_tenant_id }}
-        azure_subscription_id: ${{ inputs.azure_subscription_id }}
-        azure_rg: ${{ inputs.azure_rg }}
+        terraform_wrapper: false
+
+    - name: Resolve operation and stage Terragrunt inputs
+      id: configure
+      uses: actions/github-script@v9
+      env:
+        DEPLOY_RELEASE: ${{ inputs.release_name }}
+        DEPLOY_VERSION: ${{ inputs.release_version }}
+        DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+        DEPLOY_NAME: ${{ inputs.deployment_name }}
+        DEPLOY_TARGET: ${{ inputs.cloud_type }}
+        DEPLOY_DESTROY: ${{ inputs.destroy }}
+        DEPLOY_UNLOCK: ${{ inputs.unlock }}
+        DEPLOY_LOCK: ${{ inputs.lock_id }}
+        DEPLOY_QUALIFIER: ${{ inputs.qualifier }}
+        DEPLOY_SOURCE: ${{ inputs.source_path }}
+        DEPLOY_BLUEPRINT: ${{ inputs.blueprint_path }}
+        DEPLOY_IMAGE: ${{ inputs.image }}
+        DEPLOY_ARTIFACT: ${{ inputs.artifact_path }}
+        DEPLOY_PR: ${{ inputs.pull_request_name }}
+        DEPLOY_CLUSTER: ${{ inputs.cluster_name }}
+        DEPLOY_STATE: ${{ inputs.terraform_state_conf }}
+        TG_TF_PATH: ${{ inputs.iac_engine }}
+        AZURE_RG: ${{ inputs.azure_rg }}
+        AZURE_CLIENT_ID: ${{ inputs.azure_service_id }}
+        AZURE_TENANT_ID: ${{ inputs.azure_tenant_id }}
+        AZURE_SUBSCRIPTION_ID: ${{ inputs.azure_subscription_id }}
+      with:
+        script: |
+          const fs = require('node:fs/promises');
+          const path = require('node:path');
+          const env = process.env;
+          const checkedIn = path.resolve(env.GITHUB_WORKSPACE, env.DEPLOY_BLUEPRINT, 'cd/deploy/common/deployment-inputs.cjs');
+          if (!checkedIn.startsWith(path.resolve(env.GITHUB_WORKSPACE) + path.sep) ||
+            await fs.realpath(checkedIn) !== checkedIn) throw new Error('Invalid Blueprint checkout path');
+          const data = require(checkedIn);
+          const { requireSafe, uuid, normalize } = data;
+          const provider = 'azure';
+          const stage = 'preview';
+          const application = await data.readApplication(exec, env);
+          const { source, blueprint, global } = application;
+          const configured = normalize(global.cloud_type);
+          requireSafe(typeof global.cloud === 'string' && global.cloud.toLowerCase() === provider,
+            'Deployment provider must match inputs-global.yaml');
+          requireSafe(['kubernetes', 'webapp', 'function', 'containerapp', 'static', 'apim'].includes(configured), 'Unsupported native deployment target');
+          const operation = data.releaseOperation(env, context);
+          const pr = context.payload.pull_request;
+          requireSafe(global.preview?.enabled === true && context.eventName === 'pull_request' &&
+            String(pr?.base?.repo?.id) === env.GITHUB_REPOSITORY_ID && pr?.head?.repo?.id === pr?.base?.repo?.id &&
+            env.DEPLOY_PR === 'pr' + context.payload.number &&
+            ((context.payload.action === 'closed' && operation === 'destroy') ||
+             (['opened', 'synchronize', 'edited', 'reopened'].includes(context.payload.action) && operation === 'deploy')),
+            'Expected the exact same-repository pull request and preview operation');
+          const name = env.DEPLOY_RELEASE + '-' + env.DEPLOY_PR;
+          const target = 'kubernetes';
+          const overlay = 'preview/inputs.yaml';
+          const inputs = await data.readInputs(exec, application, overlay, provider, operation, stage === 'preview');
+          for (const value of [env.AZURE_CLIENT_ID, env.AZURE_SUBSCRIPTION_ID, env.AZURE_TENANT_ID]) {
+            requireSafe(uuid.test(value || ''), 'Azure OIDC requires client, subscription and tenant IDs');
+          }
+          const resolved = data.resolveRelease(env, application, inputs, provider, stage === 'preview', target, operation, name);
+          const cloudDirectory = await data.within(blueprint, 'terraform/' + provider);
+          const directory = await data.within(cloudDirectory, target);
+          const scratch = await fs.mkdtemp(path.join(env.RUNNER_TEMP, 'blueprints-native-'));
+          core.setOutput('scratch', scratch);
+          core.setOutput('directory', directory);
+          core.setOutput('cloud_directory', cloudDirectory);
+          const state = await data.readState(exec, scratch, provider, env.DEPLOY_STATE);
+          const release = { name, version: env.DEPLOY_VERSION, image: env.DEPLOY_IMAGE,
+            stage: stage === 'preview' ? 'preview' : 'release', operation,
+            environment: env.DEPLOY_ENVIRONMENT, deployment_name: env.DEPLOY_NAME,
+            repository_id: env.GITHUB_REPOSITORY_ID, cluster_name: resolved.cluster || '', resource_group: resolved.resourceGroup,
+            namespace: resolved.namespace, source_path: source, blueprint_path: blueprint, target, mode: resolved.mode,
+            subscription_id: env.AZURE_SUBSCRIPTION_ID || '', tenant_id: env.AZURE_TENANT_ID || '',
+            artifact_path: await data.resolveArtifact(env, source, scratch, provider, resolved.settings,
+              inputs, global, operation, resolved.mode) };
+          const write = (file, payload) => fs.writeFile(path.join(directory, file), JSON.stringify(payload), { mode: 0o600 });
+          if (target === 'kubernetes' && operation === 'deploy') {
+            const helm = await data.readHelm(exec, application, inputs, resolved.settings, scratch,
+              name, env.DEPLOY_ENVIRONMENT, stage === 'preview');
+            release.chart = helm.chart;
+            if (helm.repository) release.chart_repository = helm.repository;
+            await write('helm-values.yaml', helm.values);
+          }
+          await Promise.all([
+            write('inputs.yaml', inputs), write('inputs-global.yaml', global), write('release.yaml', { release }),
+            fs.writeFile(path.join(cloudDirectory, 'state_conf.yaml'), JSON.stringify(state), { mode: 0o600 }),
+          ]);
+          core.setOutput('operation', operation);
+          core.setOutput('mode', resolved.mode);
+          core.setOutput('target', target);
+          core.setOutput('cluster', resolved.clusterId || '');
+          core.setOutput('resource_group', resolved.resourceGroup);
+
+    - name: Authenticate to Azure using federated identity
+      uses: azure/login@v2
+      with:
+        client-id: ${{ inputs.azure_service_id }}
+        tenant-id: ${{ inputs.azure_tenant_id }}
+        subscription-id: ${{ inputs.azure_subscription_id }}
+
+    - name: Set up kubelogin
+      if: steps.configure.outputs.target == 'kubernetes' && steps.configure.outputs.operation != 'unlock'
+      uses: azure/use-kubelogin@v1
+      with:
+        kubelogin-version: v0.2.12
+
+    - name: Get non-admin AKS credentials
+      if: steps.configure.outputs.target == 'kubernetes' && steps.configure.outputs.operation != 'unlock'
+      uses: actions/github-script@v9
+      env:
+        KUBECONFIG: ${{ steps.configure.outputs.scratch }}/kubeconfig
+        KUBE_CONFIG_PATH: ${{ steps.configure.outputs.scratch }}/kubeconfig
+        CLUSTER: ${{ steps.configure.outputs.cluster }}
+        RESOURCE_GROUP: ${{ steps.configure.outputs.resource_group }}
+      with:
+        script: |
+          const fs = require('node:fs/promises');
+          const file = process.env.KUBECONFIG;
+          const opts = { silent: true };
+          await exec.exec('az', ['aks', 'get-credentials', '--name=' + process.env.CLUSTER,
+            '--resource-group=' + process.env.RESOURCE_GROUP, '--file', file, '--overwrite-existing',
+            '--only-show-errors', '--format', 'exec'], opts);
+          await exec.exec('kubelogin', ['convert-kubeconfig', '--login', 'azurecli', '--kubeconfig', file], opts);
+          await fs.chmod(file, 0o600);
+
+    - name: Terragrunt Plan
+      id: plan
+      if: steps.configure.outputs.operation != 'unlock'
+      uses: actions/github-script@v9
+      env:
+        RUN: ${{ steps.configure.outputs.directory }}
+        TG_TF_PATH: ${{ inputs.iac_engine }}
+        TF_IN_AUTOMATION: 'true'
+        TF_INPUT: 'false'
+        TG_DOWNLOAD_DIR: ${{ steps.configure.outputs.scratch }}/terragrunt-cache
+        KUBECONFIG: ${{ steps.configure.outputs.scratch }}/kubeconfig
+        KUBE_CONFIG_PATH: ${{ steps.configure.outputs.scratch }}/kubeconfig
+        ARM_USE_OIDC: 'true'
+        ARM_USE_AZUREAD: 'true'
+        ARM_CLIENT_ID: ${{ inputs.azure_service_id }}
+        ARM_TENANT_ID: ${{ inputs.azure_tenant_id }}
+        ARM_SUBSCRIPTION_ID: ${{ inputs.azure_subscription_id }}
+        OPERATION: ${{ steps.configure.outputs.operation }}
+      with:
+        script: |
+          const fs = require('node:fs/promises');
+          const { createHash } = require('node:crypto');
+          const path = require('node:path');
+          const cwd = process.env.RUN;
+          const opts = { cwd, silent: true };
+          const tg = ['--non-interactive', '--no-color', 'run', '--'];
+          await exec.exec('terragrunt', [...tg, 'init', '-input=false'], opts);
+          const file = path.join(cwd, 'plan.tfplan');
+          const args = ['plan', '-input=false', '-lock-timeout=5m', '-out=' + file];
+          if (process.env.OPERATION === 'destroy') args.push('-destroy');
+          await exec.exec('terragrunt', [...tg, ...args], opts);
+          await fs.chmod(file, 0o600);
+          core.setOutput('digest', createHash('sha256').update(await fs.readFile(file)).digest('hex'));
+
+    - name: Summarize Terragrunt Plan
+      if: steps.configure.outputs.operation != 'unlock'
+      uses: actions/github-script@v9
+      env:
+        RUN: ${{ steps.configure.outputs.directory }}
+        TG_TF_PATH: ${{ inputs.iac_engine }}
+        TF_IN_AUTOMATION: 'true'
+        TF_INPUT: 'false'
+        TG_DOWNLOAD_DIR: ${{ steps.configure.outputs.scratch }}/terragrunt-cache
+        KUBECONFIG: ${{ steps.configure.outputs.scratch }}/kubeconfig
+        KUBE_CONFIG_PATH: ${{ steps.configure.outputs.scratch }}/kubeconfig
+        ARM_USE_OIDC: 'true'
+        ARM_USE_AZUREAD: 'true'
+        ARM_CLIENT_ID: ${{ inputs.azure_service_id }}
+        ARM_TENANT_ID: ${{ inputs.azure_tenant_id }}
+        ARM_SUBSCRIPTION_ID: ${{ inputs.azure_subscription_id }}
+      with:
+        script: |
+          const path = require('node:path');
+          const cwd = process.env.RUN;
+          const file = path.join(cwd, 'plan.tfplan');
+          const args = ['--non-interactive', '--no-color', 'run', '--', 'show', '-json', file];
+          const { stdout } = await exec.getExecOutput('terragrunt', args, { cwd, silent: true });
+          const plan = JSON.parse(stdout);
+          const actions = new Map();
+          for (const change of plan.resource_changes || []) {
+            const action = change.change.actions.join('+');
+            actions.set(action, (actions.get(action) || 0) + 1);
+          }
+          core.summary.addHeading('Terragrunt plan').addList(Array.from(actions, ([action, count]) => action + ': ' + count));
+          await core.summary.write();
+
+    - name: Terragrunt Apply
+      if: steps.configure.outputs.operation != 'unlock'
+      uses: actions/github-script@v9
+      env:
+        RUN: ${{ steps.configure.outputs.directory }}
+        TG_TF_PATH: ${{ inputs.iac_engine }}
+        TF_IN_AUTOMATION: 'true'
+        TF_INPUT: 'false'
+        TG_DOWNLOAD_DIR: ${{ steps.configure.outputs.scratch }}/terragrunt-cache
+        KUBECONFIG: ${{ steps.configure.outputs.scratch }}/kubeconfig
+        KUBE_CONFIG_PATH: ${{ steps.configure.outputs.scratch }}/kubeconfig
+        ARM_USE_OIDC: 'true'
+        ARM_USE_AZUREAD: 'true'
+        ARM_CLIENT_ID: ${{ inputs.azure_service_id }}
+        ARM_TENANT_ID: ${{ inputs.azure_tenant_id }}
+        ARM_SUBSCRIPTION_ID: ${{ inputs.azure_subscription_id }}
+        PLAN_DIGEST: ${{ steps.plan.outputs.digest }}
+      with:
+        script: |
+          const fs = require('node:fs/promises');
+          const { createHash } = require('node:crypto');
+          const path = require('node:path');
+          const cwd = process.env.RUN;
+          const file = path.join(cwd, 'plan.tfplan');
+          if (createHash('sha256').update(await fs.readFile(file)).digest('hex') !== process.env.PLAN_DIGEST) {
+            throw new Error('The saved Terragrunt plan changed; refusing to apply');
+          }
+          const args = ['--non-interactive', '--no-color', 'run', '--', 'apply', '-input=false', '-lock-timeout=5m', file];
+          await exec.exec('terragrunt', args, { cwd, silent: true });
+
+    - name: Terragrunt Force Unlock
+      if: steps.configure.outputs.operation == 'unlock'
+      uses: actions/github-script@v9
+      env:
+        RUN: ${{ steps.configure.outputs.directory }}
+        TG_TF_PATH: ${{ inputs.iac_engine }}
+        TF_IN_AUTOMATION: 'true'
+        TF_INPUT: 'false'
+        TG_DOWNLOAD_DIR: ${{ steps.configure.outputs.scratch }}/terragrunt-cache
+        KUBECONFIG: ${{ steps.configure.outputs.scratch }}/kubeconfig
+        KUBE_CONFIG_PATH: ${{ steps.configure.outputs.scratch }}/kubeconfig
+        ARM_USE_OIDC: 'true'
+        ARM_USE_AZUREAD: 'true'
+        ARM_CLIENT_ID: ${{ inputs.azure_service_id }}
+        ARM_TENANT_ID: ${{ inputs.azure_tenant_id }}
+        ARM_SUBSCRIPTION_ID: ${{ inputs.azure_subscription_id }}
+        LOCK_ID: ${{ inputs.lock_id }}
+      with:
+        script: |
+          const opts = { cwd: process.env.RUN, silent: true };
+          const args = ['--non-interactive', '--no-color', 'run', '--'];
+          await exec.exec('terragrunt', [...args, 'init', '-input=false'], opts);
+          await exec.exec('terragrunt', [...args, 'force-unlock', '-force', process.env.LOCK_ID], opts);
+
+    - name: Remove private deployment files
+      if: always() && steps.configure.outputs.scratch != ''
+      uses: actions/github-script@v9
+      env:
+        RUN: ${{ steps.configure.outputs.scratch }}
+        UNIT: ${{ steps.configure.outputs.directory }}
+        CLOUD: ${{ steps.configure.outputs.cloud_directory }}
+      with:
+        script: |
+          const fs = require('node:fs/promises');
+          const path = require('node:path');
+          const run = process.env.RUN;
+          if (path.dirname(run) !== process.env.RUNNER_TEMP || !path.basename(run).startsWith('blueprints-native-')) {
+            throw new Error('Refusing to clean outside the private work directory');
+          }
+          await fs.rm(run, { recursive: true, force: true });
+          const { UNIT, CLOUD } = process.env;
+          const workspace = await fs.realpath(process.env.GITHUB_WORKSPACE);
+          if (UNIT && CLOUD && CLOUD.startsWith(workspace + path.sep) && path.dirname(UNIT) === CLOUD &&
+              await fs.realpath(UNIT) === UNIT) {
+            const files = ['inputs.yaml', 'inputs-global.yaml', 'release.yaml', 'helm-values.yaml', 'plan.tfplan'];
+            await Promise.all([
+              ...files.map((file) => fs.rm(path.join(UNIT, file), { force: true })),
+              fs.rm(path.join(CLOUD, 'state_conf.yaml'), { force: true }),
+            ]);
+          }

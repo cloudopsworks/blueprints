@@ -48,6 +48,19 @@ inputs:
     description: 'The Azure Service Secret'
     required: false
     default: ''
+  azure_tenant_id:
+    description: 'Azure tenant ID for federated ACR publication'
+    required: false
+  azure_subscription_id:
+    description: 'Azure subscription ID for federated ACR publication'
+    required: false
+  digitalocean_token:
+    description: 'DigitalOcean token scoped to registry publication'
+    required: false
+  preview:
+    description: 'Publish a PR-specific image instead of release tags'
+    default: 'false'
+    required: false
   gcp_credentials:
     description: 'Google Cloud Platform credenials JSON'
     required: false
@@ -66,9 +79,83 @@ inputs:
     required: false
     default: ''
 
+outputs:
+  image:
+    description: 'Immutable image reference from ACR or DOCR'
+    value: ${{ steps.publish_native.outputs.image }}
+
 runs:
   using: 'composite'
   steps:
+    # Keep legacy registry-only Azure client/secret callers compatible.
+    - name: Validate registry destination
+      id: native
+      if: inputs.cloud == 'DIGITALOCEAN' || (inputs.cloud == 'AZURE' && (inputs.azure_tenant_id != '' || inputs.azure_service_secret == ''))
+      uses: actions/github-script@v9
+      env:
+        DEPLOY_PROVIDER: ${{ inputs.cloud }}
+        DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+        DEPLOY_SOURCE: ${{ inputs.source_path }}
+        DEFAULT_REGISTRY: ${{ inputs.default_registry_address }}
+        PROJECT_OWNER: ${{ inputs.project_owner }}
+        PROJECT_KEY: ${{ inputs.project_key }}
+        PREVIEW: ${{ inputs.preview }}
+      with:
+        script: |
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const {
+            DEPLOY_PROVIDER: provider, DEPLOY_ENVIRONMENT: environment, DEPLOY_SOURCE: source,
+            DEFAULT_REGISTRY: fallback, PROJECT_OWNER, PROJECT_KEY, PREVIEW: preview,
+            GITHUB_WORKSPACE, RUNNER_TEMP
+          } = process.env;
+          const exact = (pattern, value) => typeof value === 'string' && value.match(pattern)?.[0] === value;
+          const repoPart = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
+          const owner = (PROJECT_OWNER || '').toLowerCase();
+          const key = (PROJECT_KEY || '').toLowerCase();
+          if (!exact(/^[a-z0-9][a-z0-9_.-]{0,62}$/, environment) || environment.includes('..'))
+            throw new Error('Invalid registry publication environment.');
+          if (!exact(repoPart, owner) || !exact(repoPart, key) || owner.length > 63 || key.length > 63)
+            throw new Error('Invalid registry repository name.');
+          if (!['true', 'false'].includes(preview))
+            throw new Error('Invalid registry publication stage.');
+          if (context.eventName === 'pull_request' || preview === 'true') {
+            const pr = context.payload.pull_request;
+            if (context.eventName !== 'pull_request' || preview !== 'true' ||
+                !pr?.head?.repo?.id || pr.head.repo.id !== pr.base?.repo?.id)
+              throw new Error('Registry previews require a same-repository pull request.');
+          }
+          const contained = (base, ...parts) => {
+            const actual = fs.realpathSync(path.resolve(base, ...parts));
+            const rel = path.relative(base, actual);
+            if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel))
+              throw new Error('Registry configuration must be inside the source checkout.');
+            return actual;
+          };
+          const sourceRoot = contained(fs.realpathSync(GITHUB_WORKSPACE), source);
+          const config = contained(sourceRoot, '.cloudopsworks/vars');
+          const global = contained(config, 'inputs-global.yaml');
+          const selected = contained(config, preview === 'true' ? 'preview/inputs.yaml' : 'inputs-' + environment + '.yaml');
+          const read = async (args) => (await exec.getExecOutput('yq', args, {silent: true})).stdout.replace(/\r?\n$/, '');
+          if ((await read(['-r', '.cloud // ""', global])).toUpperCase() !== provider)
+            throw new Error('Registry provider must match the checked-out configuration.');
+          const registry = await read(['eval-all', '-r', '. as $item ireduce ({}; . * $item) | .container_registry // ""', global, selected]) || fallback;
+          let host, repository;
+          if (provider === 'AZURE' && exact(/^[a-z0-9]{5,50}\.azurecr\.io$/, registry)) {
+            host = registry;
+            repository = registry + '/' + owner + '/' + key;
+          } else if (provider === 'DIGITALOCEAN' && exact(/^registry\.digitalocean\.com\/[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/, registry)) {
+            host = 'registry.digitalocean.com';
+            repository = registry + '/' + owner + '-' + key;
+          } else {
+            throw new Error('Expected a bare Azure Container Registry host or registry.digitalocean.com/<registry-name>.');
+          }
+          const directory = fs.mkdtempSync(path.join(fs.realpathSync(RUNNER_TEMP), 'blueprints-registry.'));
+          core.setOutput('directory', directory);
+          fs.mkdirSync(path.join(directory, 'docker'), {mode: 0o700});
+          core.setOutput('host', host);
+          core.setOutput('repository', repository);
+
     - name: Set Crane Binary
       shell: bash
       working-directory: /tmp
@@ -83,6 +170,7 @@ runs:
 
     # Recover the docker_registry value from the environment file
     - name: Get Docker Registry value if set into the ENV file
+      if: steps.native.outcome == 'skipped'
       id: docker_registry
       shell: bash
       env:
@@ -117,7 +205,7 @@ runs:
     - name: Docker Login Azure
       env:
         TARGET: ${{ inputs.cloud }}
-      if: ${{ inputs.cloud == 'AZURE' && ! contains(steps.docker_registry.outputs.result, 'ghcr.io') }}
+      if: ${{ steps.native.outcome == 'skipped' && inputs.cloud == 'AZURE' && ! contains(steps.docker_registry.outputs.result, 'ghcr.io') }}
       uses: docker/login-action@v4
       with:
         registry: ${{ steps.docker_registry.outputs.result }}
@@ -153,6 +241,7 @@ runs:
         ecr: 'true' # Forces the login to ECR
 
     - name: Check Docker Daemon
+      if: steps.native.outcome == 'skipped'
       id: docker_daemon
       shell: bash
       run: echo "result=$([ -S /var/run/docker.sock ] && echo 'true' || echo 'false')"
@@ -181,10 +270,144 @@ runs:
       uses: actions/download-artifact@v8
       with:
         name: docker-image
+        path: ${{ steps.native.outputs.directory != '' && format('{0}/download', steps.native.outputs.directory) || '.' }}
+
+    - name: Validate native registry image and tags
+      id: registry_tags
+      if: steps.native.outcome == 'success'
+      uses: actions/github-script@v9
+      env:
+        RUN_DIR: ${{ steps.native.outputs.directory }}
+        PREVIEW: ${{ inputs.preview }}
+      with:
+        script: |
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { RUN_DIR, PREVIEW } = process.env;
+          const archive = path.join(RUN_DIR, 'download', 'docker-image.tar');
+          const tagFile = path.join(RUN_DIR, 'download', 'docker-tags.list');
+          if (!fs.lstatSync(archive).isFile() || !fs.lstatSync(tagFile).isFile())
+            throw new Error('Expected the same-run Docker archive and tags.');
+          let tags;
+          if (PREVIEW === 'true') {
+            if (context.sha?.length !== 40 || !/^[0-9a-f]+$/.test(context.sha) ||
+                !Number.isSafeInteger(context.runId) || context.runId < 1)
+              throw new Error('Missing preview run identity.');
+            tags = ['preview-' + context.runId + '-' + context.sha];
+          } else {
+            if (fs.statSync(tagFile).size > 8 * 130) throw new Error('Too many Docker tags.');
+            tags = fs.readFileSync(tagFile, 'utf8').replace(/\r?\n$/, '').split(/\r?\n/);
+            if (tags.length < 1 || tags.length > 8 ||
+                tags.some(tag => tag.match(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/)?.[0] !== tag))
+              throw new Error('Invalid tags in the build artifact.');
+          }
+          core.setOutput('tags', JSON.stringify([...new Set(tags)]));
+
+    - name: Authenticate to Azure using federated OIDC
+      if: steps.native.outcome == 'success' && inputs.cloud == 'AZURE'
+      uses: azure/login@v2
+      env:
+        AZURE_CONFIG_DIR: ${{ steps.native.outputs.directory }}/azure
+        AZURE_LOGIN_POST_CLEANUP: 'false' # The final step removes this private configuration.
+        AZURE_CORE_OUTPUT: none
+      with:
+        client-id: ${{ inputs.azure_service_id }}
+        tenant-id: ${{ inputs.azure_tenant_id }}
+        subscription-id: ${{ inputs.azure_subscription_id }}
+
+    - name: Get a short-lived ACR token
+      if: steps.native.outcome == 'success' && inputs.cloud == 'AZURE'
+      id: acr
+      uses: actions/github-script@v9
+      env:
+        AZURE_CONFIG_DIR: ${{ steps.native.outputs.directory }}/azure
+        REGISTRY_HOST: ${{ steps.native.outputs.host }}
+      with:
+        script: |
+          const host = process.env.REGISTRY_HOST;
+          const name = host.slice(0, -'.azurecr.io'.length);
+          const result = await exec.getExecOutput('az', ['acr', 'login', '--name', name,
+            '--expose-token', '--only-show-errors', '--output', 'json'], {silent: true});
+          let token;
+          try { token = JSON.parse(result.stdout); }
+          catch { throw new Error('Azure did not return an ACR login token.'); }
+          if (token?.loginServer !== host || typeof token.accessToken !== 'string' ||
+              !token.accessToken || /\s/.test(token.accessToken))
+            throw new Error('ACR token was not issued for the selected registry.');
+          core.setSecret(token.accessToken);
+          core.setOutput('token', token.accessToken);
+
+    - name: Login to Azure Container Registry
+      if: steps.native.outcome == 'success' && inputs.cloud == 'AZURE'
+      uses: docker/login-action@v4
+      env:
+        DOCKER_CONFIG: ${{ steps.native.outputs.directory }}/docker
+      with:
+        registry: ${{ steps.native.outputs.host }}
+        username: '00000000-0000-0000-0000-000000000000'
+        password: ${{ steps.acr.outputs.token }}
+        logout: false # The final step removes this private configuration.
+
+    - name: Login to DigitalOcean Container Registry
+      if: steps.native.outcome == 'success' && inputs.cloud == 'DIGITALOCEAN'
+      uses: docker/login-action@v4
+      env:
+        DOCKER_CONFIG: ${{ steps.native.outputs.directory }}/docker
+      with:
+        registry: ${{ steps.native.outputs.host }}
+        username: ${{ inputs.digitalocean_token }}
+        password: ${{ inputs.digitalocean_token }}
+        logout: false
+
+    - name: Publish image and verify its immutable digest
+      id: publish_native
+      if: steps.native.outcome == 'success'
+      uses: actions/github-script@v9
+      env:
+        RUN_DIR: ${{ steps.native.outputs.directory }}
+        REGISTRY_REPOSITORY: ${{ steps.native.outputs.repository }}
+        TAGS: ${{ steps.registry_tags.outputs.tags }}
+        DOCKER_CONFIG: ${{ steps.native.outputs.directory }}/docker
+      with:
+        script: |
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { RUN_DIR, REGISTRY_REPOSITORY: repo, TAGS } = process.env;
+          const tags = JSON.parse(TAGS);
+          const run = (...args) => exec.getExecOutput('crane', args, {
+            cwd: RUN_DIR,
+            silent: true
+          });
+          const refs = path.join(RUN_DIR, 'published-image');
+          await run('push', '--image-refs', refs, path.join(RUN_DIR, 'download', 'docker-image.tar'), repo + ':' + tags[0]);
+          const image = fs.readFileSync(refs, 'utf8').replace(/\r?\n$/, '');
+          const digest = image.slice(repo.length + 1);
+          if (!image.startsWith(repo + '@') || digest.length !== 71 || !/^sha256:[0-9a-f]{64}$/.test(digest))
+            throw new Error('Publication did not return a single immutable reference for the selected registry.');
+          if ((await run('digest', image)).stdout.trim() !== digest)
+            throw new Error('Published image digest could not be verified.');
+          for (const tag of tags.slice(1)) await run('tag', image, tag);
+          core.setOutput('image', image);
+          await core.summary.addHeading('Published immutable image').addCodeBlock(image).write();
+
+    - name: Clean up private image data and credentials
+      if: always() && steps.native.outputs.directory != ''
+      uses: actions/github-script@v9
+      env:
+        RUN_DIR: ${{ steps.native.outputs.directory }}
+      with:
+        script: |
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const directory = process.env.RUN_DIR;
+          if (path.dirname(directory) !== fs.realpathSync(process.env.RUNNER_TEMP) ||
+              !/^blueprints-registry\.[a-zA-Z0-9]{6}$/.test(path.basename(directory)))
+            throw new Error('Invalid private registry directory.');
+          fs.rmSync(directory, {recursive: true, force: true});
 
     - name: Push Docker image from tar using Crane
       shell: bash
-      if: steps.docker_daemon.outputs.docker_daemon != 'true'
+      if: steps.native.outcome == 'skipped' && steps.docker_daemon.outputs.docker_daemon != 'true'
       env:
         STEPS_TAGS_RESULT: ${{ steps.tags.outputs.result }}
         STEPS_DOCKER_REGISTRY_RESULT: ${{ steps.docker_registry.outputs.result }}
