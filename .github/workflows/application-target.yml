@@ -105,6 +105,7 @@ jobs:
             *) fail 'Unsupported Azure target' ;;
           esac
           [[ -z "$QUALIFIER" && "$BLUE_GREEN" != true ]] || fail 'Blue/green deployment is not implemented for this target'
+          [[ "$OPERATION" != unlock || "$TARGET" != BOTH ]] || fail 'Unlock exactly one Terraform state at a time'
           [[ "$OPERATION" != unlock || -n "$LOCK_ID" ]] || fail 'A stale lock ID is required'
           [[ -n "$RESOLVED_STAGE" && "$REQUESTED_STAGE" == "$RESOLVED_STAGE" ]] || fail 'Selected deployment does not match the configuration for this ref'
           app=false; api=false; publish=false; stage="$REQUESTED_STAGE"
@@ -116,11 +117,12 @@ jobs:
               ;;
             preview|preview-destroy)
               [[ "$PREVIEW_ENABLED" == true ]] || fail 'Preview is not enabled in trusted base configuration'
+              [[ "$OPERATION" != preview || ( "$DEPLOY_ENABLED" == true && "$LIBRARY" != true ) ]] || fail 'Preview deployment is disabled or library-only'
               stage=preview; app=true ;;
             destroy|unlock)
-              case "$TARGET" in app) app=true ;; api) api=true ;; BOTH) app=true; api=true ;; *) fail 'Invalid maintenance target' ;; esac ;;
+              case "$TARGET" in app) app=true ;; api) api=true ;; BOTH) app=true; if [[ "$API_ENABLED" == true || "$KIND" == apim ]]; then api=true; fi ;; *) fail 'Invalid maintenance target' ;; esac ;;
           esac
-          if [[ "$KIND" == apim && "$app" == true ]]; then app=false; api=true; fi
+          if [[ "$KIND" == apim && "$app" == true && "$OPERATION" != preview* ]]; then app=false; api=true; fi
           [[ "$CLOUD" != DIGITALOCEAN || "$api" != true ]] || fail 'DigitalOcean API gateway policies are unsupported; select app for maintenance'
           if [[ "$OPERATION" == preview ]]; then publish=true; fi
           if [[ "$OPERATION" == deploy && "$app" == true ]]; then
