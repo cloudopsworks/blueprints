@@ -1,0 +1,37 @@
+name: Save native deployment output
+description: Upload only the selected application build output; no registry or cloud access.
+inputs:
+  cloud:
+    required: true
+    description: Resolved provider
+  cloud_type:
+    required: true
+    description: Normalized target
+  environment:
+    required: true
+    description: Resolved deployment environment
+runs:
+  using: composite
+  steps:
+    - name: Stage selected output
+      id: stage
+      shell: bash
+      env:
+        DEPLOY_CLOUD: ${{ inputs.cloud }}
+        DEPLOY_KIND: ${{ inputs.cloud_type }}
+        DEPLOY_ENV: ${{ inputs.environment }}
+      run: python3 "$GITHUB_ACTION_PATH/stage.py"
+    - name: Upload selected output
+      if: steps.stage.outputs.directory != ''
+      uses: actions/upload-artifact@v7
+      with:
+        name: native_deployment_artifact
+        path: ${{ steps.stage.outputs.directory }}
+        if-no-files-found: error
+        include-hidden-files: true
+    - name: Remove temporary copy
+      if: always() && steps.stage.outputs.directory != ''
+      shell: bash
+      env:
+        STAGING: ${{ steps.stage.outputs.directory }}
+      run: '[[ "$STAGING" == "$RUNNER_TEMP"/native-artifact-* ]] && rm -rf -- "$STAGING"'

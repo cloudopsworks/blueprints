@@ -88,6 +88,8 @@ jobs:
           ENVIRONMENT: ${{ steps.config.outputs.environment }}
           RESOLVED_STAGE: ${{ steps.config.outputs.deployment_name }}
           REQUESTED_STAGE: ${{ inputs.deployment_name }}
+          DEPLOY_ENABLED: ${{ steps.config.outputs.deployment_enabled }}
+          LIBRARY: ${{ steps.config.outputs.is_library }}
           API_ENABLED: ${{ steps.config.outputs.apis_enabled }}
           PREVIEW_ENABLED: ${{ steps.config.outputs.has_preview }}
           BLUE_GREEN: ${{ steps.config.outputs.blue_green_enabled }}
@@ -108,6 +110,7 @@ jobs:
           app=false; api=false; publish=false; stage="$REQUESTED_STAGE"
           case "$OPERATION" in
             deploy)
+              [[ "$DEPLOY_ENABLED" == true && "$LIBRARY" != true ]] || fail 'Deployment disabled or library-only'
               app=true
               if [[ "$API_ENABLED" == true || "$KIND" == apim ]]; then api=true; fi
               ;;
@@ -121,7 +124,7 @@ jobs:
           [[ "$CLOUD" != DIGITALOCEAN || "$api" != true ]] || fail 'DigitalOcean API gateway policies are unsupported; select app for maintenance'
           if [[ "$OPERATION" == preview ]]; then publish=true; fi
           if [[ "$OPERATION" == deploy && "$app" == true ]]; then
-            case "$KIND" in kubernetes|containerapp|appplatform) publish=true ;; webapp) mode=$(yq -r '.azure.artifact_mode // "package"' "source/.cloudopsworks/vars/inputs-${ENVIRONMENT}.yaml"); [[ "$mode" != image ]] || publish=true ;; esac
+            case "$KIND" in kubernetes|containerapp|appplatform) publish=true ;; webapp) mode=$(yq -r '.azure.webapp.artifact_mode // "package"' "source/.cloudopsworks/vars/inputs-${ENVIRONMENT}.yaml"); [[ "$mode" != image ]] || publish=true ;; esac
           fi
           printf 'app=%s\napi=%s\npublish=%s\nstage=%s\n' "$app" "$api" "$publish" "$stage" >> "$GITHUB_OUTPUT"
 
@@ -155,10 +158,10 @@ jobs:
       - name: Publish image from this workflow run
         id: registry
         if: needs.resolve.outputs.publish == 'true'
-        uses: ./bp/cd/deploy/container
+        uses: ./bp/cd/deploy/container/native
         with:
           cloud: AZURE
-          token: ${{ github.token }}
+          preview: ${{ inputs.operation == 'preview' }}
           environment: ${{ needs.resolve.outputs.environment }}
           project_owner: ${{ needs.resolve.outputs.project_owner }}
           project_key: ${{ needs.resolve.outputs.project_key }}
@@ -211,6 +214,7 @@ jobs:
         if: needs.resolve.outputs.app == 'true' && !startsWith(inputs.operation, 'preview')
         uses: ./bp/cd/deploy/app/azure
         with:
+          artifacts_name: native_deployment_artifact
           token: ${{ github.token }}
           cloud_type: ${{ needs.resolve.outputs.cloud_type }}
           release_name: ${{ needs.resolve.outputs.release_name }}
@@ -276,10 +280,10 @@ jobs:
       - name: Publish image from this workflow run
         id: registry
         if: needs.resolve.outputs.publish == 'true'
-        uses: ./bp/cd/deploy/container
+        uses: ./bp/cd/deploy/container/native
         with:
           cloud: DIGITALOCEAN
-          token: ${{ github.token }}
+          preview: ${{ inputs.operation == 'preview' }}
           environment: ${{ needs.resolve.outputs.environment }}
           project_owner: ${{ needs.resolve.outputs.project_owner }}
           project_key: ${{ needs.resolve.outputs.project_key }}
@@ -310,6 +314,7 @@ jobs:
         if: needs.resolve.outputs.app == 'true' && !startsWith(inputs.operation, 'preview')
         uses: ./bp/cd/deploy/app/digitalocean
         with:
+          artifacts_name: native_deployment_artifact
           token: ${{ github.token }}
           cloud_type: ${{ needs.resolve.outputs.cloud_type }}
           release_name: ${{ needs.resolve.outputs.release_name }}
