@@ -131,7 +131,6 @@ test('maintains AWS, GCP, Azure and DigitalOcean selector and image behavior', a
     ['azure', 'webapp', 'webapp', true],
     ['azure', 'function', 'function', false],
     ['azure', 'containerapps', 'containerapp', true],
-    ['azure', 'apim', 'apim', false],
     ['digitalocean', 'doks', 'kubernetes', true],
     ['digitalocean', 'appplatform', 'appplatform', true],
     ['digitalocean', 'static', 'static', false],
@@ -148,6 +147,11 @@ test('preview needs an image independently of the primary native target', async 
   assert.equal(outputs.container_enabled, true);
 });
 
+test('Azure companion APIs do not change the application target', async () => {
+  const outputs = await select({cloud: 'azure', cloud_type: 'webapp', apis: {enabled: true}});
+  assert.deepEqual(outputs, {cloud: 'AZURE', cloud_type: 'webapp', container_enabled: true});
+});
+
 test('rejects the explicitly unsupported provider combinations and features', async () => {
   for (const [config, expected] of [
     [{cloud: 'digitalocean', cloud_type: 'lambda'}, /Functions/],
@@ -158,6 +162,7 @@ test('rejects the explicitly unsupported provider combinations and features', as
     [{cloud: 'digitalocean', flutter: {}}, /device testing/],
     [{cloud: 'azure', cloud_type: 'device-farm'}, /Unsupported AZURE/],
     [{cloud: 'azure', cloud_type: 'constructor'}, /Unsupported AZURE/],
+    [{cloud: 'azure', cloud_type: 'apim', apis: {enabled: true}}, /Azure API Management is managed separately/],
     [{cloud: 'azure', cloud_type: 'webapp', blue_green: true}, /blue\/green/],
     [{cloud: 'digitalocean', cloud_type: 'static', gitops: {enabled: true}}, /GitOps/],
     [{cloud: 'azure', cloud_type: 'webapp', preview: 'true'}, /must be mappings/],

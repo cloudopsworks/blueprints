@@ -11,7 +11,6 @@ other new workloads use provider-specific inputs.
 | Azure | `webapp` | ACR image or ready ZIP; set `azure.webapp.artifact_mode` |
 | Azure | `function` | Ready ZIP with `host.json` at the root |
 | Azure | `static` | Prebuilt website directory |
-| Azure | `apim` | Committed OpenAPI file and optional XML policy |
 | DigitalOcean | `kubernetes` (alias `doks`), `appplatform` | DOCR image at a SHA-256 digest |
 | DigitalOcean | `static` | Prebuilt website directory for Spaces |
 
@@ -23,10 +22,23 @@ same-repository pull request. Their tags cannot replace release tags.
 
 ## Configuration and access
 
-- Azure APIM as the primary workload uses the standard environment overlay.
-  A companion enabled by `apis.enabled: true` instead reads
-  `.cloudopsworks/vars/apigw/apis-<environment>.yaml` and uses a state key
-  separate from the primary application.
+- To publish an API alongside an Azure workload, set `apis.enabled: true` and copy
+  `.cloudopsworks/vars/apigw/apis-AZURE-ENV.yaml` to `apigw/apis-<environment>.yaml`
+  in the same vars directory. Do not set `cloud_type: apim`. The API step publishes
+  the committed OpenAPI definition to an **existing** APIM service; optional
+  `azure.apim.policy_xml` applies to that API only. Its Terraform state is separate
+  from the primary workload. The APIM service, its **global policy**, shared products,
+  and product memberships belong in the infrastructure owner's
+  `terragrunt-project-template` implementation. Neither application deploy nor
+  destroy manages them. If an API requires particular products, list their existing
+  identifiers in `azure.apim.required_product_ids`. Deployment reads them and fails
+  if they cannot be found; it does not create them or enroll the API. Leave the list
+  empty if there is no such prerequisite. The app identity needs read access to any
+  listed products, not permission to write products or the service-wide policy.
+  If a previous review build tracked product assignments in the app's API state,
+  hand those assignments to platform IaC **before destroy**: review a normal plan
+  that forgets the old associations without deleting them, and verify they are no
+  longer in app state. A destroy plan is not a substitute for that handoff.
 - Set a relative `azure.artifact_path` or `digitalocean.artifact_path` for
   package/static targets. The existing code-build job uploads exactly that
   output. Azure static builds must include the configured

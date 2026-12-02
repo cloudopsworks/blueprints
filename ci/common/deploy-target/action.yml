@@ -57,13 +57,16 @@ runs:
           const azure = {
             aks: 'kubernetes', k8s: 'kubernetes', kubernetes: 'kubernetes',
             webapp: 'webapp', function: 'function', functions: 'function',
-            containerapp: 'containerapp', containerapps: 'containerapp', static: 'static', apim: 'apim',
+            containerapp: 'containerapp', containerapps: 'containerapp', static: 'static',
           };
           const digitalocean = {
             doks: 'kubernetes', k8s: 'kubernetes', kubernetes: 'kubernetes',
             appplatform: 'appplatform', static: 'static',
           };
           const noTarget = ['none', 'null'].includes(kind);
+          if (cloud === 'AZURE' && kind === 'apim') {
+            throw new Error('Azure API Management is managed separately; select an application target and set apis.enabled to deploy APIs to an existing APIM service');
+          }
           if (cloud === 'DIGITALOCEAN') {
             const unsupported = {
               Functions: ['function', 'functions', 'lambda'],

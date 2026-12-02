@@ -57,7 +57,7 @@ inputs:
     required: false
     default: ''
   artifact_path:
-    description: 'Relative build directory/archive or committed OpenAPI spec path (APIM)'
+    description: 'Relative build directory or archive'
     required: false
     default: ''
   artifacts_name:
@@ -155,10 +155,10 @@ runs:
           const configured = normalize(global.cloud_type);
           requireSafe(typeof global.cloud === 'string' && global.cloud.toLowerCase() === provider,
             'Deployment provider must match inputs-global.yaml');
-          requireSafe(['kubernetes', 'webapp', 'function', 'containerapp', 'static', 'apim'].includes(configured), 'Unsupported native deployment target');
+          requireSafe(['kubernetes', 'webapp', 'function', 'containerapp', 'static'].includes(configured), 'Unsupported Azure application target');
           const operation = data.releaseOperation(env, context);
           const target = normalize(env.DEPLOY_TARGET);
-          requireSafe(target === configured && target !== 'apim', 'Target does not match inputs-global.yaml');
+          requireSafe(target === configured, 'Target does not match inputs-global.yaml');
           const name = env.DEPLOY_RELEASE;
           const overlay = 'inputs-' + env.DEPLOY_ENVIRONMENT + '.yaml';
           const inputs = await data.readInputs(exec, application, overlay, provider, operation, stage === 'preview');

@@ -18,7 +18,7 @@ include "root" {
 }
 
 terraform {
-  source = "git::https://github.com/cloudopsworks/terraform-module-azurerm-application-deploy.git//modules/apim?ref=4d1dbc621365fbeb45be7604e0f5fcbfc4a35b71"
+  source = "git::https://github.com/cloudopsworks/terraform-module-azurerm-application-deploy.git//modules/apim?ref=2513030b8f84964e6c7e0c59a295e21a8fb9b1df"
 }
 
 generate "provider" {

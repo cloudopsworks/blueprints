@@ -12,7 +12,50 @@ const deployments = [
   ['digitalocean','app','appplatform'], ['digitalocean','app','static'], ['digitalocean','app','kubernetes'],
   ['azure','preview','containerapp'], ['digitalocean','preview','appplatform']
 ];
+async function checkApiPlanOwnership() {
+  const file = path.join(blueprint,'cd/deploy/api/azure/action.yml');
+  const manifest = JSON.parse(cp.execFileSync('yq',['-o=json','.',file],{encoding:'utf8'}));
+  const step = manifest.runs.steps.find(s=>s.name==='Summarize Terragrunt Plan');
+  const apply = manifest.runs.steps.find(s=>s.name==='Terragrunt Apply');
+  assert.ok(manifest.runs.steps.indexOf(step)<manifest.runs.steps.indexOf(apply));
+  assert.equal(step.if,apply.if);
+  const summary = {
+    addHeading(heading) {this.heading=heading;return this;},
+    addList(items) {this.items=items;return this;},
+    async write() {}
+  };
+  const cwd = '/test/azure/apim';
+  const review = (resource_changes, extra={}) => new AsyncFunction('exec','core','require','process',step.with.script)({
+    getExecOutput:async(cmd,args,opts)=>{
+      assert.equal(cmd,'terragrunt');
+      assert.deepEqual(args.slice(4),['show','-json',path.join(cwd,'plan.tfplan')]);
+      assert.deepEqual(opts,{cwd,silent:true});
+      return {stdout:JSON.stringify({format_version:'1.2',resource_changes,...extra})};
+    }
+  },{summary},require,{env:{RUN:cwd}});
+
+  const change = (suffix,actions,mode='managed') => ({type:'azurerm_api_management_'+suffix,mode,change:{actions}});
+  await review([change('api',['create']),change('api_policy',['update']),change('product',['read'],'data'),
+    change('product_api',['forget'])]);
+  assert.deepEqual(summary.items,['create: 1','update: 1','read: 1','forget: 1']);
+  await review([change('api',['delete']),change('api_policy',['delete']),change('product_api',['no-op'])]);
+  await review([change('api',['delete','create']),change('api_policy',['create','delete'])]);
+  for (const actions of [['create'],['update'],['delete'],['delete','create'],['create','delete']]) {
+    await assert.rejects(() => review([change('api',['delete']),change('product_api',actions)]),
+      /Run the normal Azure API state handoff before destroy/);
+  }
+  for (const [suffix,actions] of [['policy',['update']],['product',['delete']],['named_value',['create']]]) {
+    await assert.rejects(() => review([change(suffix,actions)]), /Only the application API and its API-scoped policy may change/);
+  }
+  await assert.rejects(() => review([{...change('product',['no-op']),previous_address:'module.old.product'}]),
+    /exceeds application ownership/);
+  await assert.rejects(() => review([change('product',['delete'],'data')]), /exceeds application ownership/);
+  await assert.rejects(() => review([change('api',['delete+create'])]), /Unrecognized Azure API plan change/);
+  await assert.rejects(() => review([],{complete:false}), /incomplete or unsupported Azure API plan/);
+}
+
 async function main() {
+  await checkApiPlanOwnership();
   let checked = 0, refused = 0;
   for (const [cloud, stage, kind] of deployments) {
     for (const action of stage === 'preview' ? ['deploy','destroy','fork'] : ['deploy','destroy','unlock']) {
@@ -30,10 +73,17 @@ async function main() {
         await fs.mkdir(path.join(dir,'temp'),{recursive:true});
         await fs.copyFile(path.join(blueprint,'cd/deploy/common/deployment-inputs.cjs'),path.join(folder,'deployment-inputs.cjs'));
         await fs.writeFile(path.join(dir,'source/README.yaml'), '{}');
-        const data = {cloud,cloud_type:kind,namespace:'app',cluster_name:'cluster',preview:{enabled:true,domain:'previews.example.com'},
-          [cloud]:{artifact_path:kind === 'static'?'build/site':'build/application.zip',apim:{openapi_path:'README.yaml'}}};
-        await fs.writeFile(path.join(vars,'inputs-global.yaml'),JSON.stringify(data));
-        const settings = {helm_values_overrides:{'ingress.enabled':false}};
+        const data = {cloud,cloud_type:stage==='api'?'webapp':kind,namespace:'app',cluster_name:'cluster',
+          preview:{enabled:true,domain:'previews.example.com'}, [cloud]:{artifact_path:kind === 'static'?'build/site':'build/application.zip'}};
+        if (stage === 'api') data.apis = {enabled:true};
+        const globalFile = path.join(vars,'inputs-global.yaml');
+        const saveGlobal = (config) => fs.writeFile(globalFile,JSON.stringify(config));
+        await saveGlobal(data);
+        const settings = {helm_values_overrides:{'ingress.enabled':false}, azure:{apim:{openapi_path:'ignored-from-app-overlay.yaml'}}};
+        if (stage === 'api') {
+          await fs.mkdir(path.join(vars,'apigw'));
+          await fs.writeFile(path.join(vars,'apigw/apis-dev.yaml'),JSON.stringify({azure:{apim:{openapi_path:'README.yaml'}}}));
+        }
         await fs.writeFile(path.join(vars,'inputs-dev.yaml'),JSON.stringify(settings));
         await fs.writeFile(path.join(vars,'preview/inputs.yaml'),JSON.stringify(settings));
         await fs.writeFile(path.join(vars,'preview/values.yaml'), '{}');
@@ -67,16 +117,50 @@ async function main() {
           refused++;
           continue;
         }
+        if (stage === 'api') {
+          await saveGlobal({...data, cloud_type:'apim'});
+          await assert.rejects(() => expr(context), /APIM is managed separately/);
+          await saveGlobal({...data, apis:{enabled:false}});
+          await assert.rejects(() => expr(context), /API deployment is not enabled/);
+          await saveGlobal(data);
+          if (action === 'deploy') {
+            const overlay = path.join(vars,'apigw/apis-dev.yaml');
+            await fs.writeFile(overlay,JSON.stringify({azure:{apim:{}}}));
+            await assert.rejects(() => expr(context), /required relative deployment artifact path/);
+            const api = {openapi_path:'README.yaml', policy_xml:'<policies><inbound><base /></inbound></policies>',
+              required_product_ids:['shared-product']};
+            for (const setting of [{sku_name:'Developer_1'}, {global_policy_xml:'<policies/>'}, {product_ids:['shared-product']}]) {
+              await fs.writeFile(overlay,JSON.stringify({azure:{apim:{...api,...setting}}}));
+              await assert.rejects(() => expr(context), err =>
+                err.message.startsWith('Unsupported azure.apim settings: ' + Object.keys(setting)[0]) &&
+                err.message.includes('separate terragrunt-project-template IaC') &&
+                (!Object.hasOwn(setting, 'product_ids') || err.message.includes('Use required_product_ids only to check')));
+            }
+            await fs.writeFile(overlay,JSON.stringify({azure:{apim:api}}));
+          }
+        }
         await expr(context);
         const staged = path.join(dir,'bp/terraform',cloud,target);
         assert.equal(results.directory, staged);
         const read = async name => JSON.parse(await fs.readFile(path.join(staged,name),'utf8'));
         assert.equal((await read('inputs.yaml')).cloud, cloud);
+        if (stage === 'api') assert.equal((await read('inputs.yaml')).azure.apim.openapi_path,'README.yaml');
         const { release } = await read('release.yaml');
         assert.equal(release.name, stage === 'preview' ? 'sample-pr5' : 'sample');
         assert.equal(release.operation, action);
         assert.equal(release.stage, stage === 'preview' ? 'preview' : 'release');
         assert.equal(release.deployment_name, 'develop/dev');
+        if (stage === 'api') {
+          assert.equal(release.target,'apim');
+          assert.equal(release.mode,'openapi');
+          if (action === 'deploy') {
+            assert.equal(release.artifact_path,path.join(dir,'source/README.yaml'));
+            const api = (await read('inputs.yaml')).azure.apim;
+            assert.match(api.policy_xml, /<inbound><base \/><\/inbound>/);
+            assert.deepEqual(api.required_product_ids,['shared-product']);
+            assert.equal(Object.hasOwn(api,'product_ids'),false);
+          }
+        }
         if (action === 'deploy' && target === 'static') assert.equal(release.artifact_path,path.join(results.scratch,'build_artifacts'));
         if (action === 'deploy' && ['webapp','function'].includes(target)) {
           assert.equal(release.artifact_path,path.join(results.scratch,'build_artifacts','application.zip'));

@@ -1,10 +1,10 @@
-name: Azure api Terragrunt deployment
-description: Protected provider-native application lifecycle
+name: Deploy APIs to an existing Azure API Management service
+description: Publishes an application's API definition and its API-scoped policy to an existing APIM service
 inputs:
   cloud_type:
-    description: 'Cloud deployment target'
+    description: 'APIM API deployment target, not the application target'
     required: false
-    default: 'kubernetes'
+    default: 'apim'
   token:
     description: 'GitHub token for the tool setup and artifact download'
     required: true
@@ -57,7 +57,7 @@ inputs:
     required: false
     default: ''
   artifact_path:
-    description: 'Relative build directory/archive or committed OpenAPI spec path (APIM)'
+    description: 'Committed OpenAPI spec path'
     required: false
     default: ''
   artifacts_name:
@@ -149,23 +149,34 @@ runs:
           const data = require(checkedIn);
           const { requireSafe, uuid, normalize } = data;
           const provider = 'azure';
-          const stage = 'api';
           const application = await data.readApplication(exec, env);
           const { source, blueprint, global } = application;
           const configured = normalize(global.cloud_type);
           requireSafe(typeof global.cloud === 'string' && global.cloud.toLowerCase() === provider,
             'Deployment provider must match inputs-global.yaml');
-          requireSafe(['kubernetes', 'webapp', 'function', 'containerapp', 'static', 'apim'].includes(configured), 'Unsupported native deployment target');
+          requireSafe(['kubernetes', 'webapp', 'function', 'containerapp', 'static'].includes(configured), 'Select a supported Azure application target; APIM is managed separately');
+          requireSafe(env.DEPLOY_TARGET === 'apim', 'Expected the Azure APIM API target');
           const operation = data.releaseOperation(env, context);
-          requireSafe(configured === 'apim' || global.apis?.enabled === true, 'Azure API Management is not enabled');
+          requireSafe(global.apis?.enabled === true, 'Azure API deployment is not enabled in inputs-global.yaml');
           const name = env.DEPLOY_RELEASE;
           const target = 'apim';
-          const overlay = (configured === 'apim' ? 'inputs-' : 'apigw/apis-') + env.DEPLOY_ENVIRONMENT + '.yaml';
-          const inputs = await data.readInputs(exec, application, overlay, provider, operation, stage === 'preview');
+          const overlay = 'apigw/apis-' + env.DEPLOY_ENVIRONMENT + '.yaml';
+          const inputs = await data.readInputs(exec, application, overlay, provider, operation, false);
+          // Terraform object conversion would otherwise discard unknown settings silently.
+          const api = inputs.azure?.apim;
+          const apiSettings = new Set(['resource_group', 'api_management_name', 'path', 'display_name',
+            'revision', 'subscription_required', 'service_url', 'policy_xml', 'content_format', 'openapi_path',
+            'required_product_ids']);
+          requireSafe(api && typeof api === 'object' && !Array.isArray(api), 'Set azure.apim in the API environment overlay');
+          const unknown = Object.keys(api).filter(key => !apiSettings.has(key));
+          requireSafe(unknown.length === 0,
+            'Unsupported azure.apim settings: ' + unknown.join(', ') +
+            '. Application publishing owns only the application API and its policy_xml; manage the APIM service, global policy, and products in separate terragrunt-project-template IaC.' +
+            (unknown.includes('product_ids') ? ' Use required_product_ids only to check that prerequisites already exist.' : ''));
           for (const value of [env.AZURE_CLIENT_ID, env.AZURE_SUBSCRIPTION_ID, env.AZURE_TENANT_ID]) {
             requireSafe(uuid.test(value || ''), 'Azure OIDC requires client, subscription and tenant IDs');
           }
-          const resolved = data.resolveRelease(env, application, inputs, provider, stage === 'preview', target, operation, name);
+          const resolved = data.resolveRelease(env, application, inputs, provider, false, target, operation, name);
           const cloudDirectory = await data.within(blueprint, 'terraform/' + provider);
           const directory = await data.within(cloudDirectory, target);
           const scratch = await fs.mkdtemp(path.join(env.RUNNER_TEMP, 'blueprints-native-'));
@@ -174,7 +185,7 @@ runs:
           core.setOutput('cloud_directory', cloudDirectory);
           const state = await data.readState(exec, scratch, provider, env.DEPLOY_STATE);
           const release = { name, version: env.DEPLOY_VERSION, image: env.DEPLOY_IMAGE,
-            stage: stage === 'preview' ? 'preview' : 'release', operation,
+            stage: 'release', operation,
             environment: env.DEPLOY_ENVIRONMENT, deployment_name: env.DEPLOY_NAME,
             repository_id: env.GITHUB_REPOSITORY_ID, cluster_name: resolved.cluster || '', resource_group: resolved.resourceGroup,
             namespace: resolved.namespace, source_path: source, blueprint_path: blueprint, target, mode: resolved.mode,
@@ -182,13 +193,6 @@ runs:
             artifact_path: await data.resolveArtifact(env, source, scratch, provider, resolved.settings,
               inputs, global, operation, resolved.mode) };
           const write = (file, payload) => fs.writeFile(path.join(directory, file), JSON.stringify(payload), { mode: 0o600 });
-          if (target === 'kubernetes' && operation === 'deploy') {
-            const helm = await data.readHelm(exec, application, inputs, resolved.settings, scratch,
-              name, env.DEPLOY_ENVIRONMENT, stage === 'preview');
-            release.chart = helm.chart;
-            if (helm.repository) release.chart_repository = helm.repository;
-            await write('helm-values.yaml', helm.values);
-          }
           await Promise.all([
             write('inputs.yaml', inputs), write('inputs-global.yaml', global), write('release.yaml', { release }),
             fs.writeFile(path.join(cloudDirectory, 'state_conf.yaml'), JSON.stringify(state), { mode: 0o600 }),
@@ -260,9 +264,33 @@ runs:
           const args = ['--non-interactive', '--no-color', 'run', '--', 'show', '-json', file];
           const { stdout } = await exec.getExecOutput('terragrunt', args, { cwd, silent: true });
           const plan = JSON.parse(stdout);
+          const changes = plan?.resource_changes ?? [];
+          if (!/^1\.\d+$/.test(plan?.format_version || '') || !Array.isArray(changes) ||
+              plan.errored || plan.complete === false || plan.deferred_changes?.length || plan.action_invocations?.length) {
+            throw new Error('Cannot review an incomplete or unsupported Azure API plan; refusing to apply');
+          }
+          const owned = new Set(['azurerm_api_management_api', 'azurerm_api_management_api_policy']);
+          const mutations = new Set(['create', 'update', 'delete', 'delete+create', 'create+delete', 'no-op']);
+          const planActions = new Set(['create', 'update', 'delete', 'read', 'no-op', 'forget']);
           const actions = new Map();
-          for (const change of plan.resource_changes || []) {
-            const action = change.change.actions.join('+');
+          for (const change of changes) {
+            const steps = change?.change?.actions;
+            if (!Array.isArray(steps) || !steps.length || !steps.every(item => planActions.has(item))) {
+              throw new Error('Unrecognized Azure API plan change; refusing to apply');
+            }
+            const action = steps.join('+');
+            const hasStateTransfer = change.change.importing != null || change.previous_address != null;
+            const legacyProductLink = change.type === 'azurerm_api_management_product_api';
+            const allowed = change.mode === 'data' ? !hasStateTransfer && ['read', 'no-op'].includes(action) :
+              change.mode === 'managed' && (
+                (owned.has(change.type) && mutations.has(action)) ||
+                (!hasStateTransfer && (action === 'no-op' || (legacyProductLink && action === 'forget')))
+              );
+            if (!allowed) {
+              throw new Error('Azure API plan exceeds application ownership: ' + change.type + ' (' + action + '). ' +
+                (legacyProductLink ? 'Run the normal Azure API state handoff before destroy; do not delete shared product links from app state.' :
+                  'Only the application API and its API-scoped policy may change.'));
+            }
             actions.set(action, (actions.get(action) || 0) + 1);
           }
           core.summary.addHeading('Terragrunt plan').addList(Array.from(actions, ([action, count]) => action + ': ' + count));

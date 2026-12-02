@@ -187,8 +187,8 @@ function resolveRelease(env, application, inputs, provider, preview, target, ope
 
 async function resolveArtifact(env, source, scratch, provider, settings, inputs, global, operation, mode) {
   if (operation !== 'deploy' || !['package', 'static', 'openapi'].includes(mode)) return '';
-  const artifact = env.DEPLOY_ARTIFACT || (mode === 'openapi' && settings.openapi_path) ||
-    inputs[provider]?.artifact_path || global[provider]?.artifact_path || '';
+  const artifact = env.DEPLOY_ARTIFACT || (mode === 'openapi' ? settings.openapi_path :
+    (inputs[provider]?.artifact_path || global[provider]?.artifact_path));
   requireSafe(typeof artifact === 'string' && artifact, 'Set the required relative deployment artifact path');
   if (mode === 'openapi') return within(source, artifact);
   requireSafe(/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(artifact) &&

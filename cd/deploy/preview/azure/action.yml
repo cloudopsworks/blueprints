@@ -57,7 +57,7 @@ inputs:
     required: false
     default: ''
   artifact_path:
-    description: 'Relative build directory/archive or committed OpenAPI spec path (APIM)'
+    description: 'Relative build directory or archive'
     required: false
     default: ''
   artifacts_name:
@@ -155,7 +155,7 @@ runs:
           const configured = normalize(global.cloud_type);
           requireSafe(typeof global.cloud === 'string' && global.cloud.toLowerCase() === provider,
             'Deployment provider must match inputs-global.yaml');
-          requireSafe(['kubernetes', 'webapp', 'function', 'containerapp', 'static', 'apim'].includes(configured), 'Unsupported native deployment target');
+          requireSafe(['kubernetes', 'webapp', 'function', 'containerapp', 'static'].includes(configured), 'Unsupported Azure application target');
           const operation = data.releaseOperation(env, context);
           const pr = context.payload.pull_request;
           requireSafe(global.preview?.enabled === true && context.eventName === 'pull_request' &&
