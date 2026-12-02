@@ -15,6 +15,7 @@ replicaCount: 1
 image:
   repository: draft
   tag: dev
+  digest: "" # Optional immutable sha256 reference; overrides tag
   pullPolicy: IfNotPresent
 
 # Deployment Strategy

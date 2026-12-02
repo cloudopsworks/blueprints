@@ -1,0 +1,269 @@
+name: Provider-native Terragrunt lifecycle
+description: Validate, stage, authenticate, plan and apply Azure and DigitalOcean applications
+inputs:
+  provider:
+    description: 'AZURE or DIGITALOCEAN'
+    required: true
+  stage:
+    description: 'app, api or preview'
+    required: true
+  cloud_type:
+    description: 'Cloud deployment target'
+    required: false
+    default: 'kubernetes'
+  token:
+    description: 'GitHub token for the tool setup and artifact download'
+    required: true
+  terraform_state_conf:
+    description: 'Environment''s typed Terraform backend configuration'
+    required: true
+  release_name:
+    description: 'Stable application release name'
+    required: true
+  release_version:
+    description: 'Version of the application artifact'
+    required: false
+    default: ''
+  environment:
+    description: 'Environment inputs suffix'
+    required: true
+  deployment_name:
+    description: 'Stable deployment identifier'
+    required: true
+  project_key:
+    description: 'CloudOps project key'
+    required: false
+    default: ''
+  qualifier:
+    description: 'Optional project qualifier'
+    required: false
+    default: ''
+  destroy:
+    description: 'Plan and apply a destroy operation'
+    required: false
+    default: 'false'
+  unlock:
+    description: 'Manually force unlock a confirmed abandoned state lock'
+    required: false
+    default: 'false'
+  lock_id:
+    description: 'Exact state lock ID used only with explicit unlock'
+    required: false
+    default: ''
+  source_path:
+    description: 'Workspace-relative application checkout'
+    required: false
+    default: 'source'
+  blueprint_path:
+    description: 'Workspace-relative Blueprint checkout directory'
+    required: false
+    default: 'bp'
+  image:
+    description: 'Immutable registry repository@sha256 image reference'
+    required: false
+    default: ''
+  artifact_path:
+    description: 'Relative build directory/archive or committed OpenAPI spec path (APIM)'
+    required: false
+    default: ''
+  artifacts_name:
+    description: 'Name of the build artifact'
+    required: false
+    default: 'Build artifact'
+  pull_request_name:
+    description: 'Stable preview identity pr<number>'
+    required: false
+    default: ''
+  cluster_name:
+    description: 'Optional preview cluster fallback'
+    required: false
+    default: ''
+  iac_engine:
+    description: 'OpenTofu (tofu) or Terraform (terraform)'
+    required: false
+    default: 'tofu'
+  terraform_version:
+    description: 'Terraform version when the terraform engine is selected'
+    required: false
+    default: '1.11.4'
+  azure_service_id:
+    description: 'Azure federated identity client ID'
+    required: false
+    default: ''
+  azure_tenant_id:
+    description: 'Azure tenant ID'
+    required: false
+    default: ''
+  azure_subscription_id:
+    description: 'Azure subscription ID'
+    required: false
+    default: ''
+  azure_rg:
+    description: 'Azure environment resource group fallback'
+    required: false
+    default: ''
+  digitalocean_token:
+    description: 'Protected DigitalOcean API token'
+    required: false
+    default: ''
+  spaces_access_key_id:
+    description: 'DigitalOcean Spaces deployment access key'
+    required: false
+    default: ''
+  spaces_secret_access_key:
+    description: 'DigitalOcean Spaces deployment secret key'
+    required: false
+    default: ''
+  state_access_key_id:
+    description: 'Dedicated DigitalOcean Spaces Terraform state access key'
+    required: false
+    default: ''
+  state_secret_access_key:
+    description: 'Dedicated DigitalOcean Spaces Terraform state secret key'
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Allocate private working directory
+      id: workspace
+      shell: bash
+      run: |
+        set -euo pipefail
+        umask 077
+        dir="$(mktemp -d "${RUNNER_TEMP}/blueprints-native.XXXXXXXX")"
+        echo "directory=$dir" >> "$GITHUB_OUTPUT"
+
+    - name: Validate target, environment and state routing
+      id: preflight
+      shell: bash
+      env:
+        ACTION_DIR: ${{ github.action_path }}
+        RUN_DIR: ${{ steps.workspace.outputs.directory }}
+        DEPLOY_PROVIDER: ${{ inputs.provider }}
+        DEPLOY_STAGE: ${{ inputs.stage }}
+        IAC_ENGINE: ${{ inputs.iac_engine }}
+        DIGITALOCEAN_TOKEN: ${{ inputs.digitalocean_token }}
+        SPACES_ACCESS_KEY_ID: ${{ inputs.spaces_access_key_id }}
+        SPACES_SECRET_ACCESS_KEY: ${{ inputs.spaces_secret_access_key }}
+        STATE_ACCESS_KEY_ID: ${{ inputs.state_access_key_id }}
+        STATE_SECRET_ACCESS_KEY: ${{ inputs.state_secret_access_key }}
+        DEPLOY_TARGET: ${{ inputs.cloud_type }}
+        DEPLOY_STATE: ${{ inputs.terraform_state_conf }}
+        DEPLOY_RELEASE: ${{ inputs.release_name }}
+        DEPLOY_VERSION: ${{ inputs.release_version }}
+        DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+        DEPLOY_DEPLOYMENT: ${{ inputs.deployment_name }}
+        DEPLOY_DESTROY: ${{ inputs.destroy }}
+        DEPLOY_UNLOCK: ${{ inputs.unlock }}
+        DEPLOY_LOCK_ID: ${{ inputs.lock_id }}
+        DEPLOY_SOURCE: ${{ inputs.source_path }}
+        DEPLOY_BLUEPRINT: ${{ inputs.blueprint_path }}
+        DEPLOY_IMAGE: ${{ inputs.image }}
+        DEPLOY_ARTIFACT_PATH: ${{ inputs.artifact_path }}
+        DEPLOY_PULL_REQUEST: ${{ inputs.pull_request_name }}
+        DEPLOY_CLUSTER: ${{ inputs.cluster_name }}
+        DEPLOY_AZURE_CLIENT: ${{ inputs.azure_service_id }}
+        DEPLOY_AZURE_TENANT: ${{ inputs.azure_tenant_id }}
+        DEPLOY_AZURE_SUBSCRIPTION: ${{ inputs.azure_subscription_id }}
+        DEPLOY_AZURE_RG: ${{ inputs.azure_rg }}
+      run: |
+        set -euo pipefail
+        umask 077
+        case "$DEPLOY_PROVIDER/$DEPLOY_STAGE" in
+          AZURE/app|AZURE/preview|AZURE/api|DIGITALOCEAN/app|DIGITALOCEAN/preview) ;;
+          *) echo '::error::Unsupported provider or deployment lifecycle'; exit 1 ;;
+        esac
+        case "$IAC_ENGINE" in
+          tofu|terraform) ;;
+          *) echo '::error::Expected the tofu or terraform engine'; exit 1 ;;
+        esac
+        python3 -B "$ACTION_DIR/prepare.py" configure "$RUN_DIR"
+        if [[ "$DEPLOY_PROVIDER" == DIGITALOCEAN ]]; then
+          : "${STATE_ACCESS_KEY_ID:?Missing separately scoped DigitalOcean state access key}"
+          : "${STATE_SECRET_ACCESS_KEY:?Missing separately scoped DigitalOcean state secret key}"
+          if [[ "$(jq -r .op "$RUN_DIR/deployment.json")" != unlock ]]; then
+            : "${DIGITALOCEAN_TOKEN:?Missing scoped DigitalOcean API token}"
+            if [[ "$(jq -r .kind "$RUN_DIR/deployment.json")" == static ]]; then
+              : "${SPACES_ACCESS_KEY_ID:?Missing Spaces object deployment access key}"
+              : "${SPACES_SECRET_ACCESS_KEY:?Missing Spaces object deployment secret key}"
+            fi
+          fi
+        fi
+
+    - name: Download build artifact
+      if: steps.preflight.outputs.op == 'deploy' && (steps.preflight.outputs.mode == 'static' || steps.preflight.outputs.mode == 'package')
+      uses: actions/download-artifact@v8
+      with:
+        name: ${{ inputs.artifacts_name }}
+        path: ${{ steps.workspace.outputs.directory }}/build_artifacts
+
+    - name: Stage package, static output or OpenAPI inputs
+      shell: bash
+      env:
+        ACTION_DIR: ${{ github.action_path }}
+        RUN_DIR: ${{ steps.workspace.outputs.directory }}
+        DEPLOY_SOURCE: ${{ inputs.source_path }}
+      run: |
+        umask 077
+        python3 -B "$ACTION_DIR/prepare.py" stage "$RUN_DIR"
+
+    - name: Authenticate to Azure using the environment's federated identity
+      if: inputs.provider == 'AZURE'
+      uses: azure/login@v2
+      with:
+        client-id: ${{ inputs.azure_service_id }}
+        tenant-id: ${{ inputs.azure_tenant_id }}
+        subscription-id: ${{ inputs.azure_subscription_id }}
+
+    - name: Set up kubelogin
+      if: inputs.provider == 'AZURE' && steps.preflight.outputs.kind == 'kubernetes' && steps.preflight.outputs.op != 'unlock'
+      uses: azure/use-kubelogin@v1
+      with:
+        kubelogin-version: v0.2.12
+
+    - name: Set up doctl
+      if: inputs.provider == 'DIGITALOCEAN' && steps.preflight.outputs.kind == 'kubernetes' && steps.preflight.outputs.op != 'unlock'
+      uses: digitalocean/action-doctl@v2
+      with:
+        no_auth: "true"
+        version: 1.150.0
+
+    - name: Set up Terraform when selected
+      if: inputs.iac_engine == 'terraform'
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: ${{ inputs.terraform_version }}
+        terraform_wrapper: false
+
+    - name: Set up OpenTofu and Terragrunt using existing Blueprint defaults
+      uses: ./bp/cd/deploy/common/iac
+      with:
+        token: ${{ inputs.token }}
+
+    - name: Run the saved Terragrunt plan or explicitly unlock the state
+      shell: bash
+      env:
+        ACTION_DIR: ${{ github.action_path }}
+        RUN_DIR: ${{ steps.workspace.outputs.directory }}
+        DEPLOY_BLUEPRINT: ${{ inputs.blueprint_path }}
+        DEPLOY_PROVIDER: ${{ inputs.provider }}
+        DEPLOY_LOCK_ID: ${{ inputs.lock_id }}
+        IAC_ENGINE: ${{ inputs.iac_engine }}
+        AZURE_CLIENT_ID: ${{ inputs.azure_service_id }}
+        AZURE_TENANT_ID: ${{ inputs.azure_tenant_id }}
+        AZURE_SUBSCRIPTION_ID: ${{ inputs.azure_subscription_id }}
+        DIGITALOCEAN_TOKEN: ${{ inputs.digitalocean_token }}
+        SPACES_ACCESS_KEY_ID: ${{ inputs.spaces_access_key_id }}
+        SPACES_SECRET_ACCESS_KEY: ${{ inputs.spaces_secret_access_key }}
+        STATE_ACCESS_KEY_ID: ${{ inputs.state_access_key_id }}
+        STATE_SECRET_ACCESS_KEY: ${{ inputs.state_secret_access_key }}
+      run: bash "$ACTION_DIR/lifecycle.sh"
+
+    - name: Remove private plans, credentials and staging files
+      if: always() && steps.workspace.outputs.directory != ''
+      shell: bash
+      env:
+        RUN_DIR: ${{ steps.workspace.outputs.directory }}
+      run: |
+        [[ "$RUN_DIR" == "$RUNNER_TEMP"/blueprints-native.* ]] && rm -rf -- "$RUN_DIR"

@@ -1,0 +1,109 @@
+name: Publish native registry image
+description: Publish a Blueprint Docker build to ACR or DOCR and return the immutable image
+inputs:
+  cloud:
+    description: Protected image publication provider (AZURE or DIGITALOCEAN)
+    required: true
+  source_path:
+    description: Workspace-relative application checkout
+    default: source
+  environment:
+    description: Existing environment inputs suffix
+    required: true
+  preview:
+    description: Use preview registry configuration and an isolated preview tag
+    default: 'false'
+  default_registry_address:
+    description: Azure login host or DigitalOcean registry path
+    required: true
+  project_owner:
+    description: Project namespace or owner
+    required: true
+  project_key:
+    description: Image name
+    required: true
+  azure_service_id:
+    description: Azure federated identity client ID
+  azure_tenant_id:
+    description: Azure tenant ID
+  azure_subscription_id:
+    description: Azure subscription ID
+  digitalocean_token:
+    description: DigitalOcean token with registry publication access
+outputs:
+  image:
+    description: Registry repository at the published SHA-256 digest
+    value: ${{ steps.publish.outputs.image }}
+runs:
+  using: composite
+  steps:
+    - name: Validate exact registry and repository
+      shell: bash
+      id: route
+      env:
+        ACTION_DIR: ${{ github.action_path }}
+        STEP: route
+        DEPLOY_PROVIDER: ${{ inputs.cloud }}
+        DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+        DEPLOY_SOURCE: ${{ inputs.source_path }}
+        DEFAULT_REGISTRY: ${{ inputs.default_registry_address }}
+        PROJECT_OWNER: ${{ inputs.project_owner }}
+        PROJECT_KEY: ${{ inputs.project_key }}
+        PREVIEW: ${{ inputs.preview }}
+      run: bash "$ACTION_DIR/registry.sh"
+
+    - name: Allocate private image publisher directory
+      shell: bash
+      id: workspace
+      run: |
+        set -euo pipefail
+        umask 077
+        dir="$(mktemp -d "${RUNNER_TEMP}/blueprints-registry.XXXXXXXX")"
+        echo "directory=$dir" >> "$GITHUB_OUTPUT"
+
+    - name: Download image built for this workflow run
+      uses: actions/download-artifact@v8
+      with:
+        name: docker-image
+        path: ${{ steps.workspace.outputs.directory }}/download
+
+    - name: Set up a pinned Crane binary
+      shell: bash
+      env:
+        RUN_DIR: ${{ steps.workspace.outputs.directory }}
+      run: |
+        set -euo pipefail
+        umask 077
+        mkdir -p -- "$RUN_DIR/bin"
+        # Go's public checksum database verifies the pinned module and dependency content.
+        GOBIN="$RUN_DIR/bin" GOWORK=off go install github.com/google/go-containerregistry/cmd/crane@v0.20.6
+
+    - name: Authenticate to Azure using federated OIDC
+      if: inputs.cloud == 'AZURE'
+      uses: azure/login@v2
+      with:
+        client-id: ${{ inputs.azure_service_id }}
+        tenant-id: ${{ inputs.azure_tenant_id }}
+        subscription-id: ${{ inputs.azure_subscription_id }}
+
+    - name: Publish image and verify its immutable digest
+      id: publish
+      shell: bash
+      env:
+        ACTION_DIR: ${{ github.action_path }}
+        STEP: publish
+        RUN_DIR: ${{ steps.workspace.outputs.directory }}
+        DEPLOY_PROVIDER: ${{ inputs.cloud }}
+        REGISTRY_HOST: ${{ steps.route.outputs.host }}
+        REGISTRY_REPOSITORY: ${{ steps.route.outputs.repository }}
+        DIGITALOCEAN_TOKEN: ${{ inputs.digitalocean_token }}
+        PREVIEW: ${{ inputs.preview }}
+      run: bash "$ACTION_DIR/registry.sh"
+
+    - name: Clean up private image data and registry credentials
+      if: always() && steps.workspace.outputs.directory != ''
+      shell: bash
+      env:
+        RUN_DIR: ${{ steps.workspace.outputs.directory }}
+      run: |
+        [[ "$RUN_DIR" == "$RUNNER_TEMP"/blueprints-registry.* ]] && rm -rf -- "$RUN_DIR"

@@ -57,7 +57,7 @@ outputs:
     value: ${{ steps.trivy_enabled.outputs.result }}
   container_enabled:
     description: 'The container enabled flag'
-    value: ${{ (steps.cloud.outputs.result == 'gcp' && steps.cloud_type.outputs.result == 'cloudrun') || steps.cloud_type.outputs.result == 'kubernetes' || steps.has_preview.outputs.result == 'true' }}
+    value: ${{ steps.deploy_target.outputs.container_enabled }}
 
 runs:
   using: 'composite'
@@ -195,23 +195,13 @@ runs:
           echo "${RET}"
           echo "EOF"
         } >> "${GITHUB_OUTPUT}"
-    - name: Get Cloud Entry
-      id: cloud
+    - name: Resolve deployment target
+      id: deploy_target
       shell: bash
-      working-directory: ${{ inputs.source_path }}
-      run: |
-        RET=$(yq e '.cloud' .cloudopsworks/vars/inputs-global.yaml | tr '[:lower:]' '[:upper:]')
-        echo "result=$RET" >> $GITHUB_OUTPUT
-
-    # Get the cloud type from .cloudopsworks/vars/inputs-global.yaml as plain text
-    - name: Get Cloud Type
-      id: cloud_type
-      shell: bash
-      working-directory: ${{ inputs.source_path }}
-      run: |
-        RET=$(yq e '.cloud_type' .cloudopsworks/vars/inputs-global.yaml)
-        [[ "$RET" =~ "gke|kubernetes|k8s|eks|aks" ]] && RET=kubernetes
-        echo "result=$RET" >> $GITHUB_OUTPUT
+      env:
+        ACTION_DIR: ${{ github.action_path }}
+        SOURCE_PATH: ${{ inputs.source_path }}
+      run: python3 "$ACTION_DIR/../../common/deploy-target/target.py" "$SOURCE_PATH/.cloudopsworks/vars/inputs-global.yaml"
 
     # Get preview enabled
     - name: Get pipeline preview enabled

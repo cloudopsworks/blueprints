@@ -1,0 +1,135 @@
+name: Digitalocean preview Terragrunt deployment
+description: Protected provider-native application lifecycle
+inputs:
+  cloud_type:
+    description: 'Cloud deployment target'
+    required: false
+    default: 'kubernetes'
+  token:
+    description: 'GitHub token for the tool setup and artifact download'
+    required: true
+  terraform_state_conf:
+    description: 'Environment''s typed Terraform backend configuration'
+    required: true
+  release_name:
+    description: 'Stable application release name'
+    required: true
+  release_version:
+    description: 'Version of the application artifact'
+    required: false
+    default: ''
+  environment:
+    description: 'Environment inputs suffix'
+    required: true
+  deployment_name:
+    description: 'Stable deployment identifier'
+    required: true
+  project_key:
+    description: 'CloudOps project key'
+    required: false
+    default: ''
+  qualifier:
+    description: 'Optional project qualifier'
+    required: false
+    default: ''
+  destroy:
+    description: 'Plan and apply a destroy operation'
+    required: false
+    default: 'false'
+  unlock:
+    description: 'Manually force unlock a confirmed abandoned state lock'
+    required: false
+    default: 'false'
+  lock_id:
+    description: 'Exact state lock ID used only with explicit unlock'
+    required: false
+    default: ''
+  source_path:
+    description: 'Workspace-relative application checkout'
+    required: false
+    default: 'source'
+  blueprint_path:
+    description: 'Workspace-relative Blueprint checkout directory'
+    required: false
+    default: 'bp'
+  image:
+    description: 'Immutable registry repository@sha256 image reference'
+    required: false
+    default: ''
+  artifact_path:
+    description: 'Relative build directory/archive or committed OpenAPI spec path (APIM)'
+    required: false
+    default: ''
+  artifacts_name:
+    description: 'Name of the build artifact'
+    required: false
+    default: 'Build artifact'
+  pull_request_name:
+    description: 'Stable preview identity pr<number>'
+    required: false
+    default: ''
+  cluster_name:
+    description: 'Optional preview cluster fallback'
+    required: false
+    default: ''
+  iac_engine:
+    description: 'OpenTofu (tofu) or Terraform (terraform)'
+    required: false
+    default: 'tofu'
+  terraform_version:
+    description: 'Terraform version when the terraform engine is selected'
+    required: false
+    default: '1.11.4'
+  digitalocean_token:
+    description: 'Protected DigitalOcean API token'
+    required: false
+    default: ''
+  spaces_access_key_id:
+    description: 'DigitalOcean Spaces deployment access key'
+    required: false
+    default: ''
+  spaces_secret_access_key:
+    description: 'DigitalOcean Spaces deployment secret key'
+    required: false
+    default: ''
+  state_access_key_id:
+    description: 'Dedicated DigitalOcean Spaces Terraform state access key'
+    required: false
+    default: ''
+  state_secret_access_key:
+    description: 'Dedicated DigitalOcean Spaces Terraform state secret key'
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: ./bp/cd/deploy/common/provider
+      with:
+        provider: DIGITALOCEAN
+        stage: preview
+        cloud_type: ${{ inputs.cloud_type }}
+        token: ${{ inputs.token }}
+        terraform_state_conf: ${{ inputs.terraform_state_conf }}
+        release_name: ${{ inputs.release_name }}
+        release_version: ${{ inputs.release_version }}
+        environment: ${{ inputs.environment }}
+        deployment_name: ${{ inputs.deployment_name }}
+        project_key: ${{ inputs.project_key }}
+        qualifier: ${{ inputs.qualifier }}
+        destroy: ${{ inputs.destroy }}
+        unlock: ${{ inputs.unlock }}
+        lock_id: ${{ inputs.lock_id }}
+        source_path: ${{ inputs.source_path }}
+        blueprint_path: ${{ inputs.blueprint_path }}
+        image: ${{ inputs.image }}
+        artifact_path: ${{ inputs.artifact_path }}
+        artifacts_name: ${{ inputs.artifacts_name }}
+        pull_request_name: ${{ inputs.pull_request_name }}
+        cluster_name: ${{ inputs.cluster_name }}
+        iac_engine: ${{ inputs.iac_engine }}
+        terraform_version: ${{ inputs.terraform_version }}
+        digitalocean_token: ${{ inputs.digitalocean_token }}
+        spaces_access_key_id: ${{ inputs.spaces_access_key_id }}
+        spaces_secret_access_key: ${{ inputs.spaces_secret_access_key }}
+        state_access_key_id: ${{ inputs.state_access_key_id }}
+        state_secret_access_key: ${{ inputs.state_secret_access_key }}

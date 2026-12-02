@@ -1,0 +1,82 @@
+# Azure and DigitalOcean application deployments
+
+Select one provider and workload in `.cloudopsworks/vars/inputs-global.yaml`.
+Copy the matching `inputs-<TARGET>-ENV.yaml` catalog into
+`inputs-<environment>.yaml`. Kubernetes shares a catalog with AWS and GCP;
+other new workloads use provider-specific inputs.
+
+| Provider | Workload selectors | Artifact |
+| --- | --- | --- |
+| Azure | `kubernetes` (alias `aks`), `containerapp` | ACR image at a SHA-256 digest |
+| Azure | `webapp` | ACR image or ready ZIP; set `azure.webapp.artifact_mode` |
+| Azure | `function` | Ready ZIP with `host.json` at the root |
+| Azure | `static` | Prebuilt website directory |
+| Azure | `apim` | Committed OpenAPI file and optional XML policy |
+| DigitalOcean | `kubernetes` (alias `doks`), `appplatform` | DOCR image at a SHA-256 digest |
+| DigitalOcean | `static` | Prebuilt website directory for Spaces |
+
+DigitalOcean Functions, API gateway policies and device testing are
+unsupported and explicitly rejected. The new targets do not implement
+blue/green deployment or GitOps/Argo CD management. Opt-in previews use AKS
+or DOKS only, with a separate release, namespace and state for each
+same-repository pull request. Their tags cannot replace release tags.
+
+## Configuration and access
+
+- Azure APIM as the primary workload uses the standard environment overlay.
+  A companion enabled by `apis.enabled: true` instead reads
+  `.cloudopsworks/vars/apigw/apis-<environment>.yaml` and uses a state key
+  separate from the primary application.
+- Set a relative `azure.artifact_path` or `digitalocean.artifact_path` for
+  package/static targets. The reusable build workflow transfers exactly that
+  output. For APIM, use committed `azure.apim.openapi_path` and the matching
+  `content_format` for YAML, OpenAPI JSON, or Swagger JSON.
+- Kubernetes uses `.cloudopsworks/vars/helm/values-<environment>.yaml`.
+  Preview uses `.cloudopsworks/vars/preview/{inputs,values}.yaml`. Custom
+  charts must support the immutable digest value. An HTTPS/OCI remote chart
+  requires an exact version.
+- Azure deployment and ACR publication authenticate via protected GitHub
+  Environment OIDC identities. Provision prerequisites (state storage,
+  registry, cluster and workload dependencies) separately. The deployment
+  identity needs the workload roles, Azure state container access, cluster
+  user/namespace access for AKS, and site trigger synchronization for
+  Functions. The target runtime must be able to pull from ACR.
+- DigitalOcean uses a protected API token for provider/DOKS operations,
+  a scoped token for DOCR, and separate state and static content Spaces
+  keys. Pre-create a private, versioned state bucket. Enable DOCR pulls for
+  DOKS or App Platform as needed.
+- Set GitHub Environment variable `DEPLOYMENT_STATE_CONF` to one of:
+
+  ```yaml
+  azurerm:
+    resource_group_name: state-resource-group
+    storage_account_name: statestorageaccount
+    container_name: states
+  ```
+
+  ```yaml
+  spaces:
+    region: nyc3
+    bucket: private-blueprint-state
+  ```
+
+  Equivalent flat JSON/YAML objects with `type: azurerm` or `type: spaces`
+  are supported. Azure uses blob leases and Entra authorization. Spaces
+  uses S3 lockfiles and dedicated `DO_STATE_ACCESS_KEY_ID` and
+  `DO_STATE_SECRET_ACCESS_KEY`. There is no local-state fallback. Keep the
+  backend and cluster constant for a release, or arrange an explicit
+  migration before changing them.
+
+## Operations
+
+The provider composites run Terragrunt with OpenTofu by default, or Terraform
+when selected. They apply only the saved plan and recheck the staged artifact
+and plan before apply. The job logs a count of resource actions, not the
+sensitive plan, and cleans its temporary files. Destroy also uses a saved
+plan and does not download a release artifact. Unlock requires manual dispatch
+for one state and an exact lock ID, after confirming the previous job stopped.
+
+The module sources use immutable Git commits. Offline checks do not prove
+access to a real cloud account, private network, registry, or GitHub
+Environment. Validate in a protected nonproduction environment before
+promotion.

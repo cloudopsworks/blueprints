@@ -43,11 +43,11 @@ outputs:
     description: 'The deployment name,  composed of branch and environment'
     value: ${{ steps.workspace.outputs.deploymentName }}
   cloud:
-    description: 'Target cloud deployment, uppercase, AWS, GCP, AZURE'
-    value: ${{ steps.cloud.outputs.result }}
+    description: 'Target cloud deployment, uppercase, AWS, GCP, AZURE, DIGITALOCEAN'
+    value: ${{ steps.deploy_target.outputs.cloud }}
   cloud_type:
     description: 'Target cloud deployment type, lowercase, k8s, ecs, aks, beanstalk, kubernetes, lambda'
-    value: ${{ steps.cloud_type.outputs.result }}
+    value: ${{ steps.deploy_target.outputs.cloud_type }}
   apis_enabled:
     description: 'The APIs enabled flag'
     value: ${{ steps.apis_enabled.outputs.result }}
@@ -92,7 +92,7 @@ outputs:
     value: ${{ steps.is_library.outputs.result }}
   container_enabled:
     description: 'The container enabled flag'
-    value: ${{ (steps.cloud.outputs.result == 'gcp' && steps.cloud_type.outputs.result == 'cloudrun') || steps.cloud_type.outputs.result == 'kubernetes' || steps.has_preview.outputs.result == 'true' }}
+    value: ${{ steps.deploy_target.outputs.container_enabled }}
   blue_green_enabled:
     description: 'The blue-green deployment enabled flag'
     value: ${{ steps.blue_green.outputs.result }}
@@ -163,23 +163,13 @@ runs:
         echo "result=$RET" >> $GITHUB_OUTPUT
 
     # Get the cloud entry from .cloudopsworks/vars/inputs-global.yaml as plain text
-    - name: Get Cloud Entry
-      id: cloud
+    - name: Resolve deployment target
+      id: deploy_target
       shell: bash
-      working-directory: ${{ inputs.source_path }}
-      run: |
-        RET=$(yq e '.cloud' .cloudopsworks/vars/inputs-global.yaml | tr '[:lower:]' '[:upper:]')
-        echo "result=$RET" >> $GITHUB_OUTPUT
-
-    # Get the cloud type from .cloudopsworks/vars/inputs-global.yaml as plain text
-    - name: Get Cloud Type
-      id: cloud_type
-      shell: bash
-      working-directory: ${{ inputs.source_path }}
-      run: |
-        RET=$(yq e '.cloud_type' .cloudopsworks/vars/inputs-global.yaml)
-        [[ "$RET" =~ "gke|kubernetes|k8s|eks|aks" ]] && RET=kubernetes
-        echo "result=$RET" >> $GITHUB_OUTPUT
+      env:
+        ACTION_DIR: ${{ github.action_path }}
+        SOURCE_PATH: ${{ inputs.source_path }}
+      run: python3 "$ACTION_DIR/../common/deploy-target/target.py" "$SOURCE_PATH/.cloudopsworks/vars/inputs-global.yaml"
 
     # Get the apis enabled from .cloudopsworks/cloudopsworks-ci.yaml as plain text
     - name: Get APIs Enabled
@@ -207,6 +197,7 @@ runs:
       uses: actions/github-script@v9
       env:
         STEPS_DEPLOY_CONF_RESULT: ${{ steps.deploy_conf.outputs.result }}
+        TARGET_CLOUD: ${{ steps.deploy_target.outputs.cloud }}
         GITHUB_HEAD_REF: ${{ github.head_ref }}
         GITHUB_BASE_REF: ${{ github.base_ref }}
         GITHUB_REF_NAME: ${{ github.ref_name }}
@@ -230,6 +221,10 @@ runs:
             const oneMatch = deployments.support.find( ({ match }) => branch.match(new RegExp('support/'+match,'g')) );
             environment = oneMatch.env;
             targetName = oneMatch.targetName;
+            if (['AZURE', 'DIGITALOCEAN'].includes(process.env.TARGET_CLOUD)) {
+              isEnabled = oneMatch.enabled == null || oneMatch.enabled === true || oneMatch.enabled === 'true';
+              deploymentName = `support/${environment}`;
+            }
           } else if ( branch.startsWith('release') ) {
             isPreRelease = true;
             isEnabled = (deployments.test['enabled'] == null ? true : (deployments.test['enabled'] === 'true'));
@@ -346,14 +341,24 @@ runs:
       working-directory: ${{ inputs.source_path }}
       env:
         STEPS_WORKSPACE_WORKSPACE: ${{ steps.workspace.outputs.workspace }}
+        CLOUD: ${{ steps.deploy_target.outputs.cloud }}
       run: |
-        RET=$(yq -I=0 '.blue_green and true' ".cloudopsworks/vars/inputs-${STEPS_WORKSPACE_WORKSPACE}.yaml")
+        FILE=".cloudopsworks/vars/inputs-${STEPS_WORKSPACE_WORKSPACE}.yaml"
+        if [[ "$CLOUD" == AZURE || "$CLOUD" == DIGITALOCEAN ]]; then
+          RET=$(yq -I=0 '(.blue_green != null) and (.blue_green != false) and (.blue_green.enabled != false)' "$FILE")
+          if [[ "$RET" == true ]]; then
+            echo "::error::Blueprint blue/green is not supported for $CLOUD deployment targets"
+            exit 1
+          fi
+        else
+          RET=$(yq -I=0 '.blue_green and true' "$FILE")
+        fi
         echo "result=$RET" >> $GITHUB_OUTPUT
 
     # Get the AWS Region value from the inputs-<environment>.yaml file
     - name: Set the appropriate values for REGION
       id: aws_region
-      if: ${{ steps.cloud.outputs.result == 'AWS' && steps.check_env_file.outputs.result == 'true' }}
+      if: ${{ steps.deploy_target.outputs.cloud == 'AWS' && steps.check_env_file.outputs.result == 'true' }}
       shell: bash
       working-directory: ${{ inputs.source_path }}
       env:
@@ -365,7 +370,7 @@ runs:
     # Get the AWS Build STS Role ARN value from the inputs-<environment>.yaml file
     - name: Set the appropriate values for STS Role ARN (Build)
       id: build_aws_sts_role_arn
-      if: ${{ steps.cloud.outputs.result == 'AWS' && steps.check_env_file.outputs.result == 'true' }}
+      if: ${{ steps.deploy_target.outputs.cloud == 'AWS' && steps.check_env_file.outputs.result == 'true' }}
       shell: bash
       working-directory: ${{ inputs.source_path }}
       env:
@@ -377,7 +382,7 @@ runs:
     # Get the AWS Deployment STS Role ARN value from the inputs-<environment>.yaml file
     - name: Set the appropriate values for STS Role ARN (Deploy)
       id: deploy_aws_sts_role_arn
-      if: ${{ steps.cloud.outputs.result == 'AWS' && steps.check_env_file.outputs.result == 'true' }}
+      if: ${{ steps.deploy_target.outputs.cloud == 'AWS' && steps.check_env_file.outputs.result == 'true' }}
       shell: bash
       working-directory: ${{ inputs.source_path }}
       env:
@@ -389,7 +394,7 @@ runs:
     # Get the Google Cloud Region
     - name: Set the appropriate Region for google cloud
       id: default_gcp_region
-      if: ${{ steps.cloud.outputs.result == 'GCP' && steps.check_env_file.outputs.result == 'true' }}
+      if: ${{ steps.deploy_target.outputs.cloud == 'GCP' && steps.check_env_file.outputs.result == 'true' }}
       shell: bash
       working-directory: ${{ inputs.source_path }}
       env:
@@ -401,7 +406,7 @@ runs:
     # Get the Google Cloud Project
     - name: Set the appropriate Project for google cloud
       id: default_gcp_project
-      if: ${{ steps.cloud.outputs.result == 'GCP' && steps.check_env_file.outputs.result == 'true' }}
+      if: ${{ steps.deploy_target.outputs.cloud == 'GCP' && steps.check_env_file.outputs.result == 'true' }}
       shell: bash
       working-directory: ${{ inputs.source_path }}
       env:
@@ -413,7 +418,7 @@ runs:
     # Get the Google Cloud Impersonate Service Account for the build
     - name: Set the appropriate Impersonate Service Account for google cloud (Build)
       id: build_gcp_impersonate_sa
-      if: ${{ steps.cloud.outputs.result == 'GCP' && steps.check_env_file.outputs.result == 'true' }}
+      if: ${{ steps.deploy_target.outputs.cloud == 'GCP' && steps.check_env_file.outputs.result == 'true' }}
       shell: bash
       working-directory: ${{ inputs.source_path }}
       env:
@@ -425,7 +430,7 @@ runs:
     # Get the Google Cloud Impersonate Service Account for the build
     - name: Set the appropriate Impersonate Service Account for google cloud (Build)
       id: deploy_gcp_impersonate_sa
-      if: ${{ steps.cloud.outputs.result == 'GCP' && steps.check_env_file.outputs.result == 'true' }}
+      if: ${{ steps.deploy_target.outputs.cloud == 'GCP' && steps.check_env_file.outputs.result == 'true' }}
       shell: bash
       working-directory: ${{ inputs.source_path }}
       env:
@@ -437,7 +442,7 @@ runs:
     # Get the Azure Build RG value from the inputs-<environment>.yaml file
     - name: Set the appropriate values for Azure RG (Build)
       id: build_azure_rg
-      if: ${{ steps.cloud.outputs.result == 'AZURE' && steps.check_env_file.outputs.result == 'true' }}
+      if: ${{ steps.deploy_target.outputs.cloud == 'AZURE' && steps.check_env_file.outputs.result == 'true' }}
       shell: bash
       working-directory: ${{ inputs.source_path }}
       env:
@@ -449,7 +454,7 @@ runs:
     # Get the Azure Deploy RG value from the inputs-<environment>.yaml file
     - name: Set the appropriate values for Azure RG (Deploy)
       id: deploy_azure_rg
-      if: ${{ steps.cloud.outputs.result == 'AZURE' && steps.check_env_file.outputs.result == 'true' }}
+      if: ${{ steps.deploy_target.outputs.cloud == 'AZURE' && steps.check_env_file.outputs.result == 'true' }}
       shell: bash
       working-directory: ${{ inputs.source_path }}
       env:
@@ -461,7 +466,7 @@ runs:
     # Get the Azure Preview RG value from the inputs-global.yaml file
     - name: Set the appropriate values for Azure RG (Preview)
       id: preview_azure_rg
-      if: ${{ steps.cloud.outputs.result == 'AZURE' && steps.check_env_file.outputs.result == 'true' }}
+      if: ${{ steps.deploy_target.outputs.cloud == 'AZURE' && steps.check_env_file.outputs.result == 'true' }}
       shell: bash
       working-directory: ${{ inputs.source_path }}
       run: |
