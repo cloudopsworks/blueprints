@@ -4,9 +4,6 @@ name: Application target deployment
 on:
   workflow_call:
     inputs:
-      blueprint_ref:
-        type: string
-        required: true
       provider:
         type: string
         required: true
@@ -28,6 +25,10 @@ on:
       qualifier:
         type: string
         default: ''
+# Set by Blueprint maintainers after reviewing a concrete actions revision.
+# Callers may choose a workflow revision but cannot inject code into its credentialed jobs.
+env:
+  BLUEPRINT_ACTIONS_SHA: 'a27f255de3aa768e47d79fa44a1c2ea0370593a1'
 permissions: {}
 jobs:
   resolve:
@@ -45,16 +46,14 @@ jobs:
       publish: ${{ steps.select.outputs.publish }}
       stage: ${{ steps.select.outputs.stage }}
     steps:
-      - name: Require immutable Blueprint and trusted event
+      - name: Require trusted event
         shell: bash
         env:
-          BLUEPRINT: ${{ inputs.blueprint_ref }}
           OPERATION: ${{ inputs.operation }}
           EVENT: ${{ github.event_name }}
           SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           set -eu
-          [[ "$BLUEPRINT" =~ ^[0-9a-f]{40}$ ]]
           case "$EVENT:$OPERATION" in
             pull_request:preview|pull_request:preview-destroy) test "$SAME_REPOSITORY" = true ;;
             workflow_dispatch:destroy|workflow_dispatch:unlock|push:deploy|create:deploy|workflow_dispatch:deploy) ;;
@@ -70,7 +69,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: cloudopsworks/blueprints
-          ref: ${{ inputs.blueprint_ref }}
+          ref: ${{ env.BLUEPRINT_ACTIONS_SHA }}
           path: bp
           persist-credentials: false
       - name: Read deployment settings
@@ -154,7 +153,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: cloudopsworks/blueprints
-          ref: ${{ inputs.blueprint_ref }}
+          ref: ${{ env.BLUEPRINT_ACTIONS_SHA }}
           path: bp
           persist-credentials: false
       - name: Publish image from this workflow run
@@ -276,7 +275,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: cloudopsworks/blueprints
-          ref: ${{ inputs.blueprint_ref }}
+          ref: ${{ env.BLUEPRINT_ACTIONS_SHA }}
           path: bp
           persist-credentials: false
       - name: Publish image from this workflow run
