@@ -13,6 +13,7 @@ class ArtifactStaging(unittest.TestCase):
         self.source = self.workspace / "source"
         self.overlay = self.source / ".cloudopsworks/vars/inputs-dev.yaml"
         self.overlay.parent.mkdir(parents=True)
+        (self.overlay.parent / "inputs-global.yaml").write_text("{}")
 
     def run_stage(self, cloud="AZURE", kind="static", path="build/site", **settings):
         self.overlay.write_text(json.dumps({cloud.lower(): {"artifact_path": path, kind: settings}}))
@@ -41,6 +42,10 @@ class ArtifactStaging(unittest.TestCase):
         for bad in (".", "..", "../foo", "/sensitive", ".git", ".github/run", ".cloudopsworks/vars", "missing"):
             with self.subTest(bad=bad), self.assertRaises((ValueError, FileNotFoundError)):
                 self.run_stage(path=bad)
+
+    def test_inherited_webapp_mode_merges_with_overlay(self):
+        (self.overlay.parent / "inputs-global.yaml").write_text('{"azure":{"webapp":{"artifact_mode":"image"}}}')
+        self.assertIsNone(self.run_stage(kind="webapp", location="eastus"))
 
     def test_link_and_env_are_not_uploaded(self):
         site = self.source / "build/site"

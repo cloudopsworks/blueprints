@@ -126,7 +126,7 @@ jobs:
           [[ "$CLOUD" != DIGITALOCEAN || "$api" != true ]] || fail 'DigitalOcean API gateway policies are unsupported; select app for maintenance'
           if [[ "$OPERATION" == preview ]]; then publish=true; fi
           if [[ "$OPERATION" == deploy && "$app" == true ]]; then
-            case "$KIND" in kubernetes|containerapp|appplatform) publish=true ;; webapp) mode=$(yq -r '.azure.webapp.artifact_mode // "package"' "source/.cloudopsworks/vars/inputs-${ENVIRONMENT}.yaml"); [[ "$mode" != image ]] || publish=true ;; esac
+            case "$KIND" in kubernetes|containerapp|appplatform) publish=true ;; webapp) mode=$(python3 bp/ci/common/native-artifact/stage.py webapp-mode); [[ "$mode" != image ]] || publish=true ;; esac
           fi
           printf 'app=%s\napi=%s\npublish=%s\nstage=%s\n' "$app" "$api" "$publish" "$stage" >> "$GITHUB_OUTPUT"
 

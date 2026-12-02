@@ -4,9 +4,29 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
+
+def native_config(source, cloud, environment):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", environment) or environment in (".", ".."):
+        raise ValueError("Invalid environment")
+    directory = source / ".cloudopsworks/vars"
+    # The CD resolver deep-merges mappings; arrays and scalars are replaced.
+    merged = subprocess.check_output(["yq", "eval-all", "-o=json",
+                                      ". as $item ireduce ({}; . * $item)",
+                                      str(directory / "inputs-global.yaml"),
+                                      str(directory / f"inputs-{environment}.yaml")])
+    return json.loads(merged).get(cloud.lower()) or {}
+
+
+def webapp_mode(source, environment):
+    mode = native_config(source, "AZURE", environment).get("webapp", {}).get("artifact_mode", "package")
+    if mode not in ("image", "package"):
+        raise ValueError("Azure Web App artifact_mode must be image or package")
+    return mode
+
 
 def stage(source, temporary, cloud, kind, environment):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", environment) or environment in (".", ".."):
@@ -14,10 +34,8 @@ def stage(source, temporary, cloud, kind, environment):
     if (cloud, kind) not in {("AZURE", "webapp"), ("AZURE", "function"),
                              ("AZURE", "static"), ("DIGITALOCEAN", "static")}:
         return None
-    overlay = source / ".cloudopsworks/vars" / f"inputs-{environment}.yaml"
-    config = json.loads(subprocess.check_output(["yq", "-o=json", ".", str(overlay)]))
-    native = config[cloud.lower()]
-    if kind == "webapp" and native["webapp"].get("artifact_mode", "package") == "image":
+    native = native_config(source, cloud, environment)
+    if kind == "webapp" and webapp_mode(source, environment) == "image":
         return None
     value = native.get("artifact_path")
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", value):
@@ -48,6 +66,9 @@ def stage(source, temporary, cloud, kind, environment):
     return root
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["webapp-mode"]:
+        print(webapp_mode((Path(os.environ["GITHUB_WORKSPACE"]) / "source").resolve(), os.environ["ENVIRONMENT"]))
+        sys.exit(0)
     root = stage((Path(os.environ["GITHUB_WORKSPACE"]) / "source").resolve(), os.environ["RUNNER_TEMP"],
                  os.environ["DEPLOY_CLOUD"], os.environ["DEPLOY_KIND"], os.environ["DEPLOY_ENV"])
     if root:
