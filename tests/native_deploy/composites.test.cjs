@@ -25,16 +25,20 @@ async function checkApiPlanOwnership() {
     async write() {}
   };
   const cwd = '/test/azure/apim';
-  const review = (resource_changes, extra={}) => new AsyncFunction('exec','core','require','process',step.with.script)({
+  const review = (resource_changes, extra={}, env={}) => new AsyncFunction('exec','core','require','process',step.with.script)({
     getExecOutput:async(cmd,args,opts)=>{
       assert.equal(cmd,'terragrunt');
       assert.deepEqual(args.slice(4),['show','-json',path.join(cwd,'plan.tfplan')]);
       assert.deepEqual(opts,{cwd,silent:true});
       return {stdout:JSON.stringify({format_version:'1.2',resource_changes,...extra})};
     }
-  },{summary},require,{env:{RUN:cwd}});
+  },{summary},require,{env:{RUN:cwd,...env}});
 
-  const change = (suffix,actions,mode='managed') => ({type:'azurerm_api_management_'+suffix,mode,change:{actions}});
+  const change = (suffix,actions,mode='managed', prefix='') => ({
+    type:'azurerm_api_management_'+suffix,
+    address:prefix+'azurerm_api_management_'+suffix+'.this'+(suffix==='api_policy'?'[0]':''),
+    mode,change:{actions}
+  });
   await review([change('api',['create']),change('api_policy',['update']),change('product',['read'],'data'),
     change('product_api',['forget'])]);
   assert.deepEqual(summary.items,['create: 1','update: 1','read: 1','forget: 1']);
@@ -52,6 +56,22 @@ async function checkApiPlanOwnership() {
   await assert.rejects(() => review([change('product',['delete'],'data')]), /exceeds application ownership/);
   await assert.rejects(() => review([change('api',['delete+create'])]), /Unrecognized Azure API plan change/);
   await assert.rejects(() => review([],{complete:false}), /incomplete or unsupported Azure API plan/);
+  const catalog = {APIM_CATALOG_KEYS:'["orders/v1","status/v2"]',OPERATION:'deploy'};
+  const orders = 'module.apis["orders/v1"].';
+  const status = 'module.apis["status/v2"].';
+  const oldApi = change('api',['delete']);
+  const ordersApi = change('api',['create'],'managed',orders);
+  const ordersDelete = change('api',['delete'],'managed',orders);
+  await review([ordersApi,change('api_policy',['update'],'managed',status),
+    change('product',['read'],'data',status)], {}, catalog);
+  await review([ordersDelete,change('api_policy',['delete'],'managed',status)], {}, {...catalog,OPERATION:'destroy'});
+  await assert.rejects(() => review([ordersDelete], {}, catalog), /would delete or replace an existing API/);
+  await assert.rejects(() => review([oldApi,ordersApi], {}, catalog), /reviewed state handoff/);
+  await assert.rejects(() => review([oldApi], {}, {...catalog,OPERATION:'destroy'}), /reviewed state handoff/);
+  await assert.rejects(() => review([ordersDelete]), /reviewed state handoff/);
+  await assert.rejects(() => review([change('api',['delete'],'managed','module.foreign.')], {}, {...catalog,OPERATION:'destroy'}), /reviewed state handoff/);
+  await assert.rejects(() => review([{...ordersApi, previous_address:oldApi.address}], {}, catalog), /reviewed state handoff/);
+  await assert.rejects(() => review([change('product_api',['forget'])], {}, catalog), /state handoff/);
 }
 
 async function main() {

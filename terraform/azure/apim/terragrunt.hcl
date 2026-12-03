@@ -11,6 +11,7 @@ locals {
   config   = yamldecode(file("${get_terragrunt_dir()}/inputs.yaml"))
   release  = yamldecode(file("${get_terragrunt_dir()}/release.yaml")).release
   settings = try(local.config.azure.apim, {})
+  catalog  = can(local.release.apis)
 }
 
 include "root" {
@@ -18,7 +19,7 @@ include "root" {
 }
 
 terraform {
-  source = "git::https://github.com/cloudopsworks/terraform-module-azurerm-api-management-apis-deploy.git//?ref=v1.0.0"
+  source = local.catalog ? "${get_terragrunt_dir()}/catalog" : "git::https://github.com/cloudopsworks/terraform-module-azurerm-api-management-apis-deploy.git//?ref=v1.0.0"
 }
 
 generate "provider" {
@@ -29,8 +30,9 @@ generate "provider" {
 }
 
 inputs = {
+  apis         = try(local.release.apis, null)
   release_name = local.release.name
-  settings     = merge(local.settings, { resource_group = coalesce(try(local.settings.resource_group, null), local.release.resource_group) })
+  settings     = local.catalog ? null : merge(local.settings, { resource_group = coalesce(try(local.settings.resource_group, null), local.release.resource_group) })
   artifact = {
     version      = local.release.version
     openapi_path = try(local.release.artifact_path != "" ? local.release.artifact_path : null, null)

@@ -51,11 +51,21 @@ On both Terraform and OpenTofu, populated synthetic plans retained the existing 
 
 ## Configuration and access
 
-- To publish an API alongside an Azure workload, set `apis.enabled: true` and copy
-  `.cloudopsworks/vars/apigw/apis-AZURE-ENV.yaml` to `apigw/apis-<environment>.yaml`
-  in the same vars directory. Do not set `cloud_type: apim`. The API step publishes
-  the committed OpenAPI definition to an **existing** APIM service; optional
-  `azure.apim.policy_xml` applies to that API only. Its Terraform state is separate
+- To publish APIs alongside an Azure workload, set `apis.enabled: true` in
+  `inputs-global.yaml`; do not set `cloud_type: apim`. Use the same
+  `.cloudopsworks/vars/apigw/apis-global.yaml` list of `apis` (`name` and
+  `version`) and matching `apigw_definitions` entries in
+  `apis-<environment>.yaml` as AWS. Keep all existing AWS settings. Set
+  environment-level `azure.apim.api_management_name` to an **existing** APIM
+  service and select its `azure.apim.resource_group`. The per-API
+  `file_name` is a stem under `api_files_dir` (default `apifiles`), from
+  `inputs-global.yaml`; JSON is preferred over YAML. APIM import supports
+  [OpenAPI 3.0.0–3.0.3, OpenAPI 3.1.0 (import only), and Swagger 2.0 JSON](https://learn.microsoft.com/en-us/azure/api-management/api-management-api-import-restrictions).
+  The APIM route is the per-entry `azure.apim.path` when set, otherwise the
+  shared `mapping` or `name/version`. Routes must be distinct. Add optional
+  overrides such as display name, HTTPS backend, subscription requirement or
+  API-level `policy_xml` under the entry's `azure.apim`. All APIs in the
+  catalog use one saved plan and one API-specific Terraform state, separate
   from the primary workload. The APIM service, its **global policy**, shared products,
   and product memberships belong in the infrastructure owner's
   `terragrunt-project-template` implementation. Neither application deploy nor
@@ -68,6 +78,20 @@ On both Terraform and OpenTofu, populated synthetic plans retained the existing 
   hand those assignments to platform IaC **before destroy**: review a normal plan
   that forgets the old associations without deleting them, and verify they are no
   longer in app state. A destroy plan is not a substitute for that handoff.
+  Existing standalone `azure.apim.openapi_path` overlays remain on their original
+  singleton configuration and state addresses; their mere coexistence with AWS
+  files does not switch modes. To adopt the catalog for an already deployed API,
+  keep the original service, resource group, API route and API name (override
+  the generated name with the selected entry's `azure.apim.api_name` if needed).
+  Back up the existing API backend, then have its owner review the state handoff
+  from the root API and policy addresses to their counterparts in
+  `module.apis["name/version"]`. Confirm the resulting plan retains the existing
+  API and policy before applying any new API. The workflow never performs or
+  allows a silent state move, import or cross-mode deletion. Removing an
+  entry from YAML does not retire its remote API: normal catalog deployment
+  refuses to delete or replace existing APIs. Retire a single API through a
+  separately reviewed IaC operation before removing its entry. Restore the full
+  catalog for an explicitly authorized application-level destroy.
 - Set a relative `azure.artifact_path` or `digitalocean.artifact_path` for
   package/static targets. The existing code-build job uploads exactly that
   output. Azure static builds must include the configured
@@ -76,8 +100,6 @@ On both Terraform and OpenTofu, populated synthetic plans retained the existing 
   portable file paths with only letters, digits, underscores, hyphens, and
   non-leading dots in each component. Leading-dot paths such as
   `.well-known/security.txt` are unsupported for Spaces.
-  For APIM, use committed `azure.apim.openapi_path` and the matching
-  `content_format` for YAML, OpenAPI JSON, or Swagger JSON.
 - Kubernetes uses `.cloudopsworks/vars/helm/values-<environment>.yaml`.
   Preview uses `.cloudopsworks/vars/preview/{inputs,values}.yaml`. Custom
   charts must support the immutable digest value. An HTTPS/OCI remote chart

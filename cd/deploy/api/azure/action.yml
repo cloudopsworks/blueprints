@@ -162,17 +162,7 @@ runs:
           const target = 'apim';
           const overlay = 'apigw/apis-' + env.DEPLOY_ENVIRONMENT + '.yaml';
           const inputs = await data.readInputs(exec, application, overlay, provider, operation, false);
-          // Terraform object conversion would otherwise discard unknown settings silently.
-          const api = inputs.azure?.apim;
-          const apiSettings = new Set(['resource_group', 'api_management_name', 'path', 'display_name',
-            'revision', 'subscription_required', 'service_url', 'policy_xml', 'content_format', 'openapi_path',
-            'required_product_ids']);
-          requireSafe(api && typeof api === 'object' && !Array.isArray(api), 'Set azure.apim in the API environment overlay');
-          const unknown = Object.keys(api).filter(key => !apiSettings.has(key));
-          requireSafe(unknown.length === 0,
-            'Unsupported azure.apim settings: ' + unknown.join(', ') +
-            '. Application publishing owns only the application API and its policy_xml; manage the APIM service, global policy, and products in separate terragrunt-project-template IaC.' +
-            (unknown.includes('product_ids') ? ' Use required_product_ids only to check that prerequisites already exist.' : ''));
+          const apis = await data.readApimCatalog(exec, application, inputs, env, name, operation);
           for (const value of [env.AZURE_CLIENT_ID, env.AZURE_SUBSCRIPTION_ID, env.AZURE_TENANT_ID]) {
             requireSafe(uuid.test(value || ''), 'Azure OIDC requires client, subscription and tenant IDs');
           }
@@ -190,14 +180,16 @@ runs:
             repository_id: env.GITHUB_REPOSITORY_ID, cluster_name: resolved.cluster || '', resource_group: resolved.resourceGroup,
             namespace: resolved.namespace, source_path: source, blueprint_path: blueprint, target, mode: resolved.mode,
             subscription_id: env.AZURE_SUBSCRIPTION_ID || '', tenant_id: env.AZURE_TENANT_ID || '',
-            artifact_path: await data.resolveArtifact(env, source, scratch, provider, resolved.settings,
-              inputs, global, operation, resolved.mode) };
+            artifact_path: apis ? '' : await data.resolveArtifact(env, source, scratch, provider, resolved.settings,
+              inputs, global, operation, resolved.mode),
+            ...(apis ? { apis } : {}) };
           const write = (file, payload) => fs.writeFile(path.join(directory, file), JSON.stringify(payload), { mode: 0o600 });
           await Promise.all([
             write('inputs.yaml', inputs), write('inputs-global.yaml', global), write('release.yaml', { release }),
             fs.writeFile(path.join(cloudDirectory, 'state_conf.yaml'), JSON.stringify(state), { mode: 0o600 }),
           ]);
           core.setOutput('operation', operation);
+          core.setOutput('catalog_keys', apis ? JSON.stringify(Object.keys(apis)) : '');
           core.setOutput('mode', resolved.mode);
           core.setOutput('target', target);
           core.setOutput('cluster', resolved.clusterId || '');
@@ -256,6 +248,8 @@ runs:
         ARM_CLIENT_ID: ${{ inputs.azure_service_id }}
         ARM_TENANT_ID: ${{ inputs.azure_tenant_id }}
         ARM_SUBSCRIPTION_ID: ${{ inputs.azure_subscription_id }}
+        OPERATION: ${{ steps.configure.outputs.operation }}
+        APIM_CATALOG_KEYS: ${{ steps.configure.outputs.catalog_keys }}
       with:
         script: |
           const path = require('node:path');
@@ -272,6 +266,8 @@ runs:
           const owned = new Set(['azurerm_api_management_api', 'azurerm_api_management_api_policy']);
           const mutations = new Set(['create', 'update', 'delete', 'delete+create', 'create+delete', 'no-op']);
           const planActions = new Set(['create', 'update', 'delete', 'read', 'no-op', 'forget']);
+          const keys = process.env.APIM_CATALOG_KEYS ? JSON.parse(process.env.APIM_CATALOG_KEYS) : null;
+          const catalogPrefixes = keys?.map(key => 'module.apis[' + JSON.stringify(key) + '].') ?? null;
           const actions = new Map();
           for (const change of changes) {
             const steps = change?.change?.actions;
@@ -281,10 +277,23 @@ runs:
             const action = steps.join('+');
             const hasStateTransfer = change.change.importing != null || change.previous_address != null;
             const legacyProductLink = change.type === 'azurerm_api_management_product_api';
+            if (change.mode === 'managed' && owned.has(change.type)) {
+              const legacyAddress = change.type + '.this' +
+                (change.type === 'azurerm_api_management_api_policy' ? '[0]' : '');
+              const inScope = catalogPrefixes ?
+                catalogPrefixes.some(prefix => change.address === prefix + legacyAddress) : change.address === legacyAddress;
+              if (hasStateTransfer || !inScope) {
+                throw new Error('Azure API state does not match this API configuration. Keep the previous configuration or perform a reviewed state handoff; refusing to apply.');
+              }
+              if (catalogPrefixes && steps.includes('delete') && process.env.OPERATION !== 'destroy' &&
+                  (change.type === 'azurerm_api_management_api' || steps.includes('create'))) {
+                throw new Error('Catalog deployment would delete or replace an existing API. Use a separate reviewed operation; refusing to apply.');
+              }
+            }
             const allowed = change.mode === 'data' ? !hasStateTransfer && ['read', 'no-op'].includes(action) :
               change.mode === 'managed' && (
                 (owned.has(change.type) && mutations.has(action)) ||
-                (!hasStateTransfer && (action === 'no-op' || (legacyProductLink && action === 'forget')))
+                (!hasStateTransfer && (action === 'no-op' || (legacyProductLink && !catalogPrefixes && action === 'forget')))
               );
             if (!allowed) {
               throw new Error('Azure API plan exceeds application ownership: ' + change.type + ' (' + action + '). ' +
