@@ -25,16 +25,20 @@ async function checkApiPlanOwnership() {
     async write() {}
   };
   const cwd = '/test/azure/apim';
-  const review = (resource_changes, extra={}) => new AsyncFunction('exec','core','require','process',step.with.script)({
+  const review = (resource_changes, extra={}, env={}) => new AsyncFunction('exec','core','require','process',step.with.script)({
     getExecOutput:async(cmd,args,opts)=>{
       assert.equal(cmd,'terragrunt');
       assert.deepEqual(args.slice(4),['show','-json',path.join(cwd,'plan.tfplan')]);
       assert.deepEqual(opts,{cwd,silent:true});
       return {stdout:JSON.stringify({format_version:'1.2',resource_changes,...extra})};
     }
-  },{summary},require,{env:{RUN:cwd}});
+  },{summary},require,{env:{RUN:cwd,...env}});
 
-  const change = (suffix,actions,mode='managed') => ({type:'azurerm_api_management_'+suffix,mode,change:{actions}});
+  const change = (suffix,actions,mode='managed', prefix='') => ({
+    type:'azurerm_api_management_'+suffix,
+    address:prefix+'azurerm_api_management_'+suffix+'.this'+(suffix==='api_policy'?'[0]':''),
+    mode,change:{actions}
+  });
   await review([change('api',['create']),change('api_policy',['update']),change('product',['read'],'data'),
     change('product_api',['forget'])]);
   assert.deepEqual(summary.items,['create: 1','update: 1','read: 1','forget: 1']);
@@ -52,6 +56,22 @@ async function checkApiPlanOwnership() {
   await assert.rejects(() => review([change('product',['delete'],'data')]), /exceeds application ownership/);
   await assert.rejects(() => review([change('api',['delete+create'])]), /Unrecognized Azure API plan change/);
   await assert.rejects(() => review([],{complete:false}), /incomplete or unsupported Azure API plan/);
+  const catalog = {APIM_CATALOG_KEYS:'["orders/v1","status/v2"]',OPERATION:'deploy'};
+  const orders = 'module.apis["orders/v1"].';
+  const status = 'module.apis["status/v2"].';
+  const oldApi = change('api',['delete']);
+  const ordersApi = change('api',['create'],'managed',orders);
+  const ordersDelete = change('api',['delete'],'managed',orders);
+  await review([ordersApi,change('api_policy',['update'],'managed',status),
+    change('product',['read'],'data',status)], {}, catalog);
+  await review([ordersDelete,change('api_policy',['delete'],'managed',status)], {}, {...catalog,OPERATION:'destroy'});
+  await assert.rejects(() => review([ordersDelete], {}, catalog), /would delete or replace an existing API/);
+  await assert.rejects(() => review([oldApi,ordersApi], {}, catalog), /reviewed state handoff/);
+  await assert.rejects(() => review([oldApi], {}, {...catalog,OPERATION:'destroy'}), /reviewed state handoff/);
+  await assert.rejects(() => review([ordersDelete]), /reviewed state handoff/);
+  await assert.rejects(() => review([change('api',['delete'],'managed','module.foreign.')], {}, {...catalog,OPERATION:'destroy'}), /reviewed state handoff/);
+  await assert.rejects(() => review([{...ordersApi, previous_address:oldApi.address}], {}, catalog), /reviewed state handoff/);
+  await assert.rejects(() => review([change('product_api',['forget'])], {}, catalog), /state handoff/);
 }
 
 async function main() {
@@ -160,7 +180,7 @@ async function main() {
           if (action === 'deploy') {
             const overlay = path.join(vars,'apigw/apis-dev.yaml');
             await fs.writeFile(overlay,JSON.stringify({azure:{apim:{}}}));
-            await assert.rejects(() => expr(context), /required relative deployment artifact path/);
+            await assert.rejects(() => expr(context), /azure_apim/);
             const api = {openapi_path:'README.yaml', policy_xml:'<policies><inbound><base /></inbound></policies>',
               required_product_ids:['shared-product']};
             for (const setting of [{sku_name:'Developer_1'}, {global_policy_xml:'<policies/>'}, {product_ids:['shared-product']}]) {
@@ -194,6 +214,44 @@ async function main() {
             assert.deepEqual(api.required_product_ids,['shared-product']);
             assert.equal(Object.hasOwn(api,'product_ids'),false);
           }
+          const entries = [
+            {name:'orders',version:'v1',file_name:'orders',subscription_required:false,required_product_ids:[]},
+            {name:'status',version:'v2',file_name:'status',path:'health'},
+          ];
+          const service = {resource_group:'deploy-rg',api_management_name:'shared-apim',
+            service_url:'https://api.example.com',subscription_required:true,
+            required_product_ids:['shared-product'],policy_xml:'<policies/>'};
+          const inventory = entries.map(({name,version})=>({name,version}));
+          await fs.writeFile(path.join(vars,'apigw/apis-global.yaml'),JSON.stringify({apis:inventory}));
+          await fs.writeFile(path.join(vars,'apigw/apis-dev.yaml'),JSON.stringify({
+            azure:service,
+            apigw_definitions:[{...inventory[0],file_name:'aws-only',mapping:'aws-orders'}],
+            azure_apim:entries,
+          }));
+          await saveGlobal({...data,api_files_dir:'openapis',azure:{
+            ...data.azure, resource_group:'application-rg', cluster_name:'app-aks', webapp:{name:'app-web'},
+          }});
+          if (action === 'deploy') {
+            const documents = path.join(dir,'source/openapis');
+            await fs.mkdir(documents);
+            for (const {name,version} of entries) {
+              await fs.writeFile(path.join(documents,name+'.json'),JSON.stringify({openapi:'3.0.1',info:{title:name,version},paths:{}}));
+            }
+          }
+          await expr(context);
+          const catalog = (await read('release.yaml')).release;
+          assert.deepEqual(Object.keys(catalog.apis),['orders/v1','status/v2']);
+          assert.deepEqual(JSON.parse(results.catalog_keys),Object.keys(catalog.apis));
+          assert.deepEqual(catalog.azure_configuration,service);
+          for (const entry of entries) {
+            const key = entry.name + '/' + entry.version;
+            const expected = {...entry,path:entry.path || key};
+            if (action==='deploy') expected.content_format = 'openapi+json';
+            assert.deepEqual(catalog.apis[key].apim_definition,expected);
+          }
+          assert.equal(catalog.apis['orders/v1'].artifact.destroy,action!=='deploy');
+          assert.equal(catalog.apis['orders/v1'].artifact.openapi_path,
+            action==='deploy' ? path.join(dir,'source/openapis/orders.json') : undefined);
         }
         if (action === 'deploy' && target === 'static') assert.equal(release.artifact_path,path.join(results.scratch,'build_artifacts'));
         if (action === 'deploy' && ['webapp','function'].includes(target)) {

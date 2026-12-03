@@ -39,7 +39,7 @@ Each Terragrunt unit pins an independently versioned root module. No umbrella mo
 | Azure Functions | [Function App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-function-app-deploy/tree/v1.0.0) |
 | Azure Container Apps | [Container App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-container-app-deploy/tree/v1.0.0) |
 | Azure Storage static site | [Storage static site deploy](https://github.com/cloudopsworks/terraform-module-azurerm-storage-static-site-deploy/tree/v1.0.0) |
-| Azure APIM (API companion) | [API Management APIs deploy](https://github.com/cloudopsworks/terraform-module-azurerm-api-management-apis-deploy/tree/v1.0.0) |
+| Azure APIM (API companion) | API Management APIs deploy: [catalog module pin](../terraform/azure/apim/catalog/main.tf) · [legacy singleton v1.0.0](https://github.com/cloudopsworks/terraform-module-azurerm-api-management-apis-deploy/tree/v1.0.0) |
 | AKS | [AKS Helm deploy](https://github.com/cloudopsworks/terraform-module-azurerm-aks-helm-deploy/tree/v1.0.0) |
 | DigitalOcean App Platform | [App Platform deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-app-platform-deploy/tree/v1.0.0) |
 | DigitalOcean Spaces static site | [Spaces static site deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-spaces-static-site-deploy/tree/v1.0.0) |
@@ -51,16 +51,38 @@ On both Terraform and OpenTofu, populated synthetic plans retained the existing 
 
 ## Configuration and access
 
-- To publish an API alongside an Azure workload, set `apis.enabled: true` and copy
-  `.cloudopsworks/vars/apigw/apis-AZURE-ENV.yaml` to `apigw/apis-<environment>.yaml`
-  in the same vars directory. Do not set `cloud_type: apim`. The API step publishes
-  the committed OpenAPI definition to an **existing** APIM service; optional
-  `azure.apim.policy_xml` applies to that API only. Its Terraform state is separate
+- To publish APIs alongside an Azure workload, set `apis.enabled: true` in
+  `inputs-global.yaml`; do not set `cloud_type: apim`. Use the same
+  `.cloudopsworks/vars/apigw/apis-global.yaml` inventory of `name` and
+  `version` pairs for both clouds. Each `apis-<environment>.yaml` can contain
+  two top-level lists: `apigw_definitions` for AWS API Gateway and
+  `azure_apim` for Azure API Management. For each API in the inventory,
+  add a matching entry to the list for the cloud you deploy to. Each provider
+  reads only its own list. Set
+  `azure.api_management_name` and `azure.resource_group` in the API environment
+  file to select an **existing** APIM service. Both lists use
+  `file_name` for the spec stem under the shared `api_files_dir` (set in
+  `inputs-global.yaml`, default `apifiles`). The two entries may use the same spec
+  or different specs. JSON is preferred over YAML. APIM import supports
+  [OpenAPI 3.0.0–3.0.3, OpenAPI 3.1.0 (import only), and Swagger 2.0 JSON](https://learn.microsoft.com/en-us/azure/api-management/api-management-api-import-restrictions).
+  Set `path` directly on an `azure_apim` entry to override its default route
+  (`name/version`); AWS `mapping` has no effect on Azure. Routes must be
+  distinct. Keep API identity and presentation (such as `display_name`) on the
+  entry. Set `service_url`, `subscription_required`, `required_product_ids`,
+  and `policy_xml` once under `azure:` if they apply to multiple APIs.
+  A non-null field on an `azure_apim` entry replaces that default for only
+  that API. For example, `subscription_required: false` disables the
+  requirement and `required_product_ids: []` clears inherited product checks.
+  A default policy is installed separately on each inheriting **API**, never
+  on the APIM service. A per-API policy replaces it; XML is not merged.
+  As with AWS, the Terraform module receives the environment configuration
+  (`azure_configuration`) separately from one API definition (`apim_definition`).
+  All APIs in the catalog use one saved plan and one API-specific Terraform state, separate
   from the primary workload. The APIM service, its **global policy**, shared products,
   and product memberships belong in the infrastructure owner's
   `terragrunt-project-template` implementation. Neither application deploy nor
   destroy manages them. If an API requires particular products, list their existing
-  identifiers in `azure.apim.required_product_ids`. Deployment reads them and fails
+  identifiers in `required_product_ids`. Deployment reads them and fails
   if they cannot be found; it does not create them or enroll the API. Leave the list
   empty if there is no such prerequisite. The app identity needs read access to any
   listed products, not permission to write products or the service-wide policy.
@@ -68,6 +90,20 @@ On both Terraform and OpenTofu, populated synthetic plans retained the existing 
   hand those assignments to platform IaC **before destroy**: review a normal plan
   that forgets the old associations without deleting them, and verify they are no
   longer in app state. A destroy plan is not a substitute for that handoff.
+  Existing standalone `azure.apim.openapi_path` overlays remain on their original
+  singleton configuration and state addresses; their mere coexistence with AWS
+  files does not switch modes. To adopt the catalog for an already deployed API,
+  keep the original service, resource group, API route and API name (override
+  the generated name with `api_name` on its `azure_apim` entry if needed).
+  Back up the existing API backend, then have its owner review the state handoff
+  from the root API and policy addresses to their counterparts in
+  `module.apis["name/version"]`. Confirm the resulting plan retains the existing
+  API and policy before applying any new API. The workflow never performs or
+  allows a silent state move, import or cross-mode deletion. Removing an
+  entry from YAML does not retire its remote API: normal catalog deployment
+  refuses to delete or replace existing APIs. Retire a single API through a
+  separately reviewed IaC operation before removing its entry. Restore the full
+  catalog for an explicitly authorized application-level destroy.
 - Set a relative `azure.artifact_path` or `digitalocean.artifact_path` for
   package/static targets. The existing code-build job uploads exactly that
   output. Azure static builds must include the configured
@@ -76,8 +112,6 @@ On both Terraform and OpenTofu, populated synthetic plans retained the existing 
   portable file paths with only letters, digits, underscores, hyphens, and
   non-leading dots in each component. Leading-dot paths such as
   `.well-known/security.txt` are unsupported for Spaces.
-  For APIM, use committed `azure.apim.openapi_path` and the matching
-  `content_format` for YAML, OpenAPI JSON, or Swagger JSON.
 - Kubernetes uses `.cloudopsworks/vars/helm/values-<environment>.yaml`.
   Preview uses `.cloudopsworks/vars/preview/{inputs,values}.yaml`. Custom
   charts must support the immutable digest value. An HTTPS/OCI remote chart

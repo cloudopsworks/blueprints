@@ -109,7 +109,7 @@ runs:
           api_version=$(echo $api | cut -d'/' -f2)
           echo "Copying API: $api_name version: $api_version"
           mkdir -p "${INPUTS_BLUEPRINT_PATH}/terraform/aws/apigw/${api_name}/${api_version}"
-          yq eval "with_entries(select(.key != \"apigw_definitions\"))"  "${INPUTS_SOURCE_PATH}/.cloudopsworks/vars/apigw/apis-${INPUTS_ENVIRONMENT}.yaml" > "${INPUTS_BLUEPRINT_PATH}/terraform/aws/apigw/${api_name}/${api_version}/inputs-cloud.yaml"
+          yq eval 'del(.apigw_definitions, .azure_apim, .azure)' "${INPUTS_SOURCE_PATH}/.cloudopsworks/vars/apigw/apis-${INPUTS_ENVIRONMENT}.yaml" > "${INPUTS_BLUEPRINT_PATH}/terraform/aws/apigw/${api_name}/${api_version}/inputs-cloud.yaml"
           API_SELECTOR="${api}" yq eval ".apigw_definitions[] | select(.name + \"/\" + .version == strenv(API_SELECTOR))" "${INPUTS_SOURCE_PATH}/.cloudopsworks/vars/apigw/apis-${INPUTS_ENVIRONMENT}.yaml" > "${INPUTS_BLUEPRINT_PATH}/terraform/aws/apigw/${api_name}/${api_version}/inputs-api.yaml"
           cp -pf "${INPUTS_SOURCE_PATH}/.cloudopsworks/vars/inputs-global.yaml" "${INPUTS_BLUEPRINT_PATH}/terraform/aws/apigw/${api_name}/${api_version}/inputs-base.yaml"
           cp -p "${INPUTS_BLUEPRINT_PATH}/terraform/aws/apigw_template/"*.hcl "${INPUTS_BLUEPRINT_PATH}/terraform/aws/apigw/${api_name}/${api_version}/"

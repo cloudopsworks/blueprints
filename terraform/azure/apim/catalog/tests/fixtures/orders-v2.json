@@ -1,0 +1,9 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Orders", "version": "v2" },
+  "paths": {
+    "/orders": {
+      "post": { "responses": { "201": { "description": "Create an order" } } }
+    }
+  }
+}
