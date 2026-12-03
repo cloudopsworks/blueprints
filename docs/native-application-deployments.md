@@ -1,0 +1,141 @@
+# Azure and DigitalOcean application deployments
+
+Select one provider and workload in `.cloudopsworks/vars/inputs-global.yaml`.
+Copy the matching `inputs-<TARGET>-ENV.yaml` catalog into
+`inputs-<environment>.yaml`. Kubernetes shares a catalog with AWS and GCP;
+other new workloads use provider-specific inputs.
+
+For the Docker and Node templates, set the repository or organization Actions
+variable `AZURE_NATIVE_DEPLOYMENTS=true` to select native Azure jobs. Leave it
+unset for an existing Azure registry-only pipeline. Custom config and scan
+callers can pass `azure_native_deployments: 'true'`; a protected config call
+that explicitly expects Azure also opts in. The registry action accepts
+`native_publication: 'true'` for ACR federation. Do not set these inputs for
+legacy GHCR or client-secret registry publishing. DigitalOcean has no legacy
+registry path and is selected by its provider configuration.
+
+| Provider | Workload selectors | Artifact |
+| --- | --- | --- |
+| Azure | `kubernetes` (alias `aks`), `containerapp` | ACR image at a SHA-256 digest |
+| Azure | `webapp` | ACR image or ready ZIP; set `azure.webapp.artifact_mode` |
+| Azure | `function` | Ready ZIP with `host.json` at the root |
+| Azure | `static` | Prebuilt website directory |
+| DigitalOcean | `kubernetes` (alias `doks`), `appplatform` | DOCR image at a SHA-256 digest |
+| DigitalOcean | `static` | Prebuilt website directory for Spaces |
+
+DigitalOcean Functions, API gateway policies and device testing are
+unsupported and explicitly rejected. The new targets do not implement
+blue/green deployment or GitOps/Argo CD management. Opt-in previews use AKS
+or DOKS only, with a separate release, namespace and state for each
+same-repository pull request. Their tags cannot replace release tags.
+
+## Module ownership
+
+Each Terragrunt unit pins an independently versioned root module. No umbrella module or shared Helm child sits between Blueprint and the workload. The split changes the module source, not the Terragrunt unit, backend key or release name.
+
+| Unit | Terraform module |
+| --- | --- |
+| Azure Web App | [Web App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-webapp-deploy/tree/v1.0.0) |
+| Azure Functions | [Function App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-function-app-deploy/tree/v1.0.0) |
+| Azure Container Apps | [Container App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-container-app-deploy/tree/v1.0.0) |
+| Azure Storage static site | [Storage static site deploy](https://github.com/cloudopsworks/terraform-module-azurerm-storage-static-site-deploy/tree/v1.0.0) |
+| Azure APIM (API companion) | [API Management APIs deploy](https://github.com/cloudopsworks/terraform-module-azurerm-api-management-apis-deploy/tree/v1.0.0) |
+| AKS | [AKS Helm deploy](https://github.com/cloudopsworks/terraform-module-azurerm-aks-helm-deploy/tree/v1.0.0) |
+| DigitalOcean App Platform | [App Platform deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-app-platform-deploy/tree/v1.0.0) |
+| DigitalOcean Spaces static site | [Spaces static site deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-spaces-static-site-deploy/tree/v1.0.0) |
+| DOKS | [DOKS Helm deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-doks-helm-deploy/tree/v1.0.0) |
+
+The AKS root contains the same implementation and resource addresses as the previously pinned `terraform-azure-aks-helm//modules/blueprint`. For that **Blueprint submodule only**, use the new source in the same Terragrunt unit; no import or state move is needed. The old repository’s published releases and its different legacy root module are unchanged. Do not repoint a consumer of the legacy root as part of this migration.
+
+On both Terraform and OpenTofu, populated synthetic plans retained the existing workload addresses. For AKS and DOKS with a managed namespace, the added label resource manages metadata on the existing namespace; neither the namespace nor the Helm release is replaced. The Azure Functions populated comparison covered destroy; normal deployment was exercised with provider mocks. Inspect a nonproduction plan against actual state before adopting any new pin. Keep backend, unit path, namespace and release identity unchanged for the cutover.
+
+## Configuration and access
+
+- To publish an API alongside an Azure workload, set `apis.enabled: true` and copy
+  `.cloudopsworks/vars/apigw/apis-AZURE-ENV.yaml` to `apigw/apis-<environment>.yaml`
+  in the same vars directory. Do not set `cloud_type: apim`. The API step publishes
+  the committed OpenAPI definition to an **existing** APIM service; optional
+  `azure.apim.policy_xml` applies to that API only. Its Terraform state is separate
+  from the primary workload. The APIM service, its **global policy**, shared products,
+  and product memberships belong in the infrastructure owner's
+  `terragrunt-project-template` implementation. Neither application deploy nor
+  destroy manages them. If an API requires particular products, list their existing
+  identifiers in `azure.apim.required_product_ids`. Deployment reads them and fails
+  if they cannot be found; it does not create them or enroll the API. Leave the list
+  empty if there is no such prerequisite. The app identity needs read access to any
+  listed products, not permission to write products or the service-wide policy.
+  If a previous review build tracked product assignments in the app's API state,
+  hand those assignments to platform IaC **before destroy**: review a normal plan
+  that forgets the old associations without deleting them, and verify they are no
+  longer in app state. A destroy plan is not a substitute for that handoff.
+- Set a relative `azure.artifact_path` or `digitalocean.artifact_path` for
+  package/static targets. The existing code-build job uploads exactly that
+  output. Azure static builds must include the configured
+  `index_document` (default `index.html`) and `error_404_document` if set.
+  DigitalOcean Spaces builds require `index.html` at the output root; use
+  portable file paths with only letters, digits, underscores, hyphens, and
+  non-leading dots in each component. Leading-dot paths such as
+  `.well-known/security.txt` are unsupported for Spaces.
+  For APIM, use committed `azure.apim.openapi_path` and the matching
+  `content_format` for YAML, OpenAPI JSON, or Swagger JSON.
+- Kubernetes uses `.cloudopsworks/vars/helm/values-<environment>.yaml`.
+  Preview uses `.cloudopsworks/vars/preview/{inputs,values}.yaml`. Custom
+  charts must support the immutable digest value. An HTTPS/OCI remote chart
+  requires an exact version.
+- Azure deployment and ACR publication authenticate via protected GitHub
+  Environment OIDC identities. Provision prerequisites (state storage,
+  registry, cluster and workload dependencies) separately. The deployment
+  identity needs the workload roles, Azure state container access, cluster
+  user/namespace access for AKS, and site trigger synchronization for
+  Functions. The target runtime must be able to pull from ACR.
+- DigitalOcean uses a protected API token for provider/DOKS operations,
+  a scoped token for DOCR, and separate state and static content Spaces
+  keys. Pre-create a private, versioned state bucket. Enable DOCR pulls for
+  DOKS or App Platform as needed.
+- Set GitHub Environment variable `DEPLOYMENT_STATE_CONF` to one of:
+
+  ```yaml
+  azurerm:
+    resource_group_name: state-resource-group
+    storage_account_name: statestorageaccount
+    container_name: states
+  ```
+
+  ```yaml
+  spaces:
+    region: nyc3
+    bucket: private-blueprint-state
+  ```
+
+  Equivalent flat JSON/YAML objects with `type: azurerm` or `type: spaces`
+  are supported. Azure uses blob leases and Entra authorization. Spaces
+  uses S3 lockfiles and dedicated `DO_STATE_ACCESS_KEY_ID` and
+  `DO_STATE_SECRET_ACCESS_KEY`. There is no local-state fallback. Keep the
+  backend and cluster constant for a release, or arrange an explicit
+  migration before changing them.
+
+## Operations
+
+The existing deploy, preview, PR-close, destroy and unlock jobs call the cloud-specific
+Blueprint actions alongside AWS and GCP. Each action stages the standard YAML files
+in its cloud/target Terragrunt root and uses the existing IaC setup. It runs
+OpenTofu by default, or Terraform when selected, and applies only the saved plan
+after verifying its digest. The job logs a count of resource actions, not the
+sensitive plan, and cleans its temporary files. Destroy also uses a saved
+plan and does not download a release artifact. Unlock requires manual dispatch
+for one state and an exact lock ID, after confirming the previous job stopped.
+
+The module sources use immutable Git commits. Offline checks do not prove
+access to a real cloud account, private network, registry, or GitHub
+Environment. Validate in a protected nonproduction environment before
+promotion.
+
+## AKS and DOKS Helm deployment
+
+Blueprint continues to use the single `inputs-KUBERNETES-ENV.yaml` catalog and the existing cloud-specific deploy/preview jobs. EKS, GKE, AKS and DOKS have independent modules, not a new shared Helm module. AKS and DOKS use Kubernetes `~> 3.5` and Helm `~> 3.1`; the [GKE 3.x evaluation](gke-kubernetes-provider-3-review.md) does not change GKE.
+
+The release can own a namespace, its labels and annotations, chart values, an application ConfigMap, file mounts, and optional namespaced secrets integrations. For existing namespaces set `create_namespace: false`; do not use an app deployment to take ownership of shared metadata. `config_map` and `secret_files` use the same checkout layout as EKS: put enabled files under `.cloudopsworks/values/<environment>/<files_path>/`, or `.cloudopsworks/vars/preview/values/<files_path>/` for previews. Paths are relative to the bundle, not the checkout root. Cloud-specific file settings override individual shared fields: changing a mount point does not change file selection or Secret ownership. Destroy and unlock do not require the files. The image remains digest-pinned; these features do not change release identity or state keys.
+
+Use an existing Secret or configure `<cloud>.kubernetes.secrets.external_secrets` for runtime retrieval; the secret backend, identities and cluster operators are platform prerequisites. On DOKS, the [DigitalOcean Secrets Manager integration](https://docs.digitalocean.com/products/secrets-manager/how-to/doks/) also mounts secrets via CSI. The [example Helm values](examples/doks-secrets-values.yaml) reference a pre-provisioned Secrets Store CSI driver, a namespaced SecretProviderClass and a read-scoped token Secret using the stock chart's existing volume fields. No secret value is passed to Terraform in this mode. Supply equivalently scoped prerequisites before enabling secret access in isolated PR namespaces.
+
+For classic file-backed Secrets without ESO, use literal files or simple `${KEY}` placeholders. Supply their values as a JSON object in the deployment GitHub **Environment** secret `KUBERNETES_SECRET_FILE_VARIABLES`; previews use only `PREVIEW_KUBERNETES_SECRET_FILE_VARIABLES` in the isolated `preview` environment. Do not set these at repository or organization scope or place credentials in application YAML. The action passes the map to the Kubernetes plan only; teardown does not need it. **Both the rendered file bytes and the planning variables can be present in saved plans and state.** Prefer an existing Secret, CSI or ESO when secret values must not enter Terraform. AWS-specific secret discovery and IAM are not shared across providers.

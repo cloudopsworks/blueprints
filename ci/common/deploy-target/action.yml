@@ -1,0 +1,33 @@
+name: Resolve Deployment Target
+description: Normalize the application's cloud and deployment selectors for CI and scan jobs.
+inputs:
+  source_path:
+    description: Path to the application checkout
+    default: source
+outputs:
+  cloud:
+    description: Configured cloud provider
+    value: ${{ steps.target.outputs.cloud }}
+  cloud_type:
+    description: Normalized deployment type
+    value: ${{ steps.target.outputs.cloud_type }}
+  container_enabled:
+    description: Whether this build needs a container for deployment or preview
+    value: ${{ steps.target.outputs.container_enabled }}
+  has_preview:
+    description: Whether the application has enabled preview deployments
+    value: ${{ steps.target.outputs.has_preview }}
+runs:
+  using: composite
+  steps:
+    - name: Read deployment selectors
+      id: target
+      uses: actions/github-script@v9
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        SOURCE_PATH: ${{ inputs.source_path }}
+      with:
+        script: |
+          const path = require('node:path');
+          const resolveDeploymentTarget = require(path.resolve(process.env.ACTION_PATH, 'resolve.cjs'));
+          await resolveDeploymentTarget({core, exec, sourcePath: process.env.SOURCE_PATH});

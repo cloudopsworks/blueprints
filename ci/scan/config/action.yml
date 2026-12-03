@@ -10,6 +10,10 @@ name: Code Scan Configuration
 author: cloudopsworks
 description: Code Scan Configuration
 inputs:
+  azure_native_deployments:
+    description: Enable native Azure deployment settings instead of legacy registry-only behavior
+    required: false
+    default: 'false'
   source_path:
     description: 'The path to the source code'
     required: false
@@ -57,7 +61,7 @@ outputs:
     value: ${{ steps.trivy_enabled.outputs.result }}
   container_enabled:
     description: 'The container enabled flag'
-    value: ${{ (steps.cloud.outputs.result == 'gcp' && steps.cloud_type.outputs.result == 'cloudrun') || steps.cloud_type.outputs.result == 'kubernetes' || steps.has_preview.outputs.result == 'true' }}
+    value: ${{ steps.deploy_target.outputs.container_enabled }}
 
 runs:
   using: 'composite'
@@ -195,29 +199,15 @@ runs:
           echo "${RET}"
           echo "EOF"
         } >> "${GITHUB_OUTPUT}"
-    - name: Get Cloud Entry
-      id: cloud
-      shell: bash
-      working-directory: ${{ inputs.source_path }}
-      run: |
-        RET=$(yq e '.cloud' .cloudopsworks/vars/inputs-global.yaml | tr '[:lower:]' '[:upper:]')
-        echo "result=$RET" >> $GITHUB_OUTPUT
-
-    # Get the cloud type from .cloudopsworks/vars/inputs-global.yaml as plain text
-    - name: Get Cloud Type
-      id: cloud_type
-      shell: bash
-      working-directory: ${{ inputs.source_path }}
-      run: |
-        RET=$(yq e '.cloud_type' .cloudopsworks/vars/inputs-global.yaml)
-        [[ "$RET" =~ "gke|kubernetes|k8s|eks|aks" ]] && RET=kubernetes
-        echo "result=$RET" >> $GITHUB_OUTPUT
-
-    # Get preview enabled
-    - name: Get pipeline preview enabled
-      id: has_preview
-      shell: bash
-      working-directory: ${{ inputs.source_path }}
-      run: |
-        RET=$(yq e '.preview.enabled and true' .cloudopsworks/vars/inputs-global.yaml)
-        echo "result=$RET" >> $GITHUB_OUTPUT
+    - name: Resolve deployment target
+      id: deploy_target
+      uses: actions/github-script@v9
+      env:
+        NATIVE_AZURE: ${{ inputs.azure_native_deployments == 'true' }}
+        ACTION_PATH: ${{ github.action_path }}
+        SOURCE_PATH: ${{ inputs.source_path }}
+      with:
+        script: |
+          const path = require('node:path');
+          const resolveDeploymentTarget = require(path.resolve(process.env.ACTION_PATH, '../../common/deploy-target/resolve.cjs'));
+          await resolveDeploymentTarget({core, exec, sourcePath: process.env.SOURCE_PATH, nativeAzure: process.env.NATIVE_AZURE === 'true'});

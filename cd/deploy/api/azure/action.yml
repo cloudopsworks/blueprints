@@ -1,0 +1,374 @@
+name: Deploy APIs to an existing Azure API Management service
+description: Publishes an application's API definition and its API-scoped policy to an existing APIM service
+inputs:
+  cloud_type:
+    description: 'APIM API deployment target, not the application target'
+    required: false
+    default: 'apim'
+  token:
+    description: 'GitHub token for the tool setup and artifact download'
+    required: true
+  terraform_state_conf:
+    description: 'Environment''s typed Terraform backend configuration'
+    required: true
+  release_name:
+    description: 'Stable application release name'
+    required: true
+  release_version:
+    description: 'Version of the application artifact'
+    required: false
+    default: ''
+  environment:
+    description: 'Environment inputs suffix'
+    required: true
+  deployment_name:
+    description: 'Stable deployment identifier'
+    required: true
+  project_key:
+    description: 'CloudOps project key'
+    required: false
+    default: ''
+  qualifier:
+    description: 'Optional project qualifier'
+    required: false
+    default: ''
+  destroy:
+    description: 'Plan and apply a destroy operation'
+    required: false
+    default: 'false'
+  unlock:
+    description: 'Manually force unlock a confirmed abandoned state lock'
+    required: false
+    default: 'false'
+  lock_id:
+    description: 'Exact state lock ID used only with explicit unlock'
+    required: false
+    default: ''
+  source_path:
+    description: 'Workspace-relative application checkout'
+    required: false
+    default: 'source'
+  blueprint_path:
+    description: 'Workspace-relative Blueprint checkout directory'
+    required: false
+    default: 'bp'
+  image:
+    description: 'Immutable registry repository@sha256 image reference'
+    required: false
+    default: ''
+  artifact_path:
+    description: 'Committed OpenAPI spec path'
+    required: false
+    default: ''
+  artifacts_name:
+    description: 'Name of the build artifact'
+    required: false
+    default: 'Build artifact'
+  pull_request_name:
+    description: 'Stable preview identity pr<number>'
+    required: false
+    default: ''
+  cluster_name:
+    description: 'Optional preview cluster fallback'
+    required: false
+    default: ''
+  iac_engine:
+    description: 'OpenTofu (tofu) or Terraform (terraform)'
+    required: false
+    default: 'tofu'
+  terraform_version:
+    description: 'Terraform version when the terraform engine is selected'
+    required: false
+    default: '1.11.4'
+  azure_service_id:
+    description: 'Azure federated identity client ID'
+    required: false
+    default: ''
+  azure_tenant_id:
+    description: 'Azure tenant ID'
+    required: false
+    default: ''
+  azure_subscription_id:
+    description: 'Azure subscription ID'
+    required: false
+    default: ''
+  azure_rg:
+    description: 'Azure environment resource group fallback'
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: IAC Setup
+      uses: ./bp/cd/deploy/common/iac
+      with:
+        source_path: ${{ inputs.source_path }}
+        blueprint_path: ${{ inputs.blueprint_path }}
+        token: ${{ inputs.token }}
+
+    - name: Set up Terraform when selected
+      if: inputs.iac_engine == 'terraform'
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: ${{ inputs.terraform_version }}
+        terraform_wrapper: false
+
+    - name: Resolve operation and stage Terragrunt inputs
+      id: configure
+      uses: actions/github-script@v9
+      env:
+        DEPLOY_RELEASE: ${{ inputs.release_name }}
+        DEPLOY_VERSION: ${{ inputs.release_version }}
+        DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+        DEPLOY_NAME: ${{ inputs.deployment_name }}
+        DEPLOY_TARGET: ${{ inputs.cloud_type }}
+        DEPLOY_DESTROY: ${{ inputs.destroy }}
+        DEPLOY_UNLOCK: ${{ inputs.unlock }}
+        DEPLOY_LOCK: ${{ inputs.lock_id }}
+        DEPLOY_QUALIFIER: ${{ inputs.qualifier }}
+        DEPLOY_SOURCE: ${{ inputs.source_path }}
+        DEPLOY_BLUEPRINT: ${{ inputs.blueprint_path }}
+        DEPLOY_IMAGE: ${{ inputs.image }}
+        DEPLOY_ARTIFACT: ${{ inputs.artifact_path }}
+        DEPLOY_PR: ${{ inputs.pull_request_name }}
+        DEPLOY_CLUSTER: ${{ inputs.cluster_name }}
+        DEPLOY_STATE: ${{ inputs.terraform_state_conf }}
+        TG_TF_PATH: ${{ inputs.iac_engine }}
+        AZURE_RG: ${{ inputs.azure_rg }}
+        AZURE_CLIENT_ID: ${{ inputs.azure_service_id }}
+        AZURE_TENANT_ID: ${{ inputs.azure_tenant_id }}
+        AZURE_SUBSCRIPTION_ID: ${{ inputs.azure_subscription_id }}
+      with:
+        script: |
+          const fs = require('node:fs/promises');
+          const path = require('node:path');
+          const env = process.env;
+          const checkedIn = path.resolve(env.GITHUB_WORKSPACE, env.DEPLOY_BLUEPRINT, 'cd/deploy/common/deployment-inputs.cjs');
+          if (!checkedIn.startsWith(path.resolve(env.GITHUB_WORKSPACE) + path.sep) ||
+            await fs.realpath(checkedIn) !== checkedIn) throw new Error('Invalid Blueprint checkout path');
+          const data = require(checkedIn);
+          const { requireSafe, uuid, normalize } = data;
+          const provider = 'azure';
+          const application = await data.readApplication(exec, env);
+          const { source, blueprint, global } = application;
+          const configured = normalize(global.cloud_type);
+          requireSafe(typeof global.cloud === 'string' && global.cloud.toLowerCase() === provider,
+            'Deployment provider must match inputs-global.yaml');
+          requireSafe(['kubernetes', 'webapp', 'function', 'containerapp', 'static'].includes(configured), 'Select a supported Azure application target; APIM is managed separately');
+          requireSafe(env.DEPLOY_TARGET === 'apim', 'Expected the Azure APIM API target');
+          const operation = data.releaseOperation(env, context);
+          requireSafe(global.apis?.enabled === true, 'Azure API deployment is not enabled in inputs-global.yaml');
+          const name = env.DEPLOY_RELEASE;
+          const target = 'apim';
+          const overlay = 'apigw/apis-' + env.DEPLOY_ENVIRONMENT + '.yaml';
+          const inputs = await data.readInputs(exec, application, overlay, provider, operation, false);
+          // Terraform object conversion would otherwise discard unknown settings silently.
+          const api = inputs.azure?.apim;
+          const apiSettings = new Set(['resource_group', 'api_management_name', 'path', 'display_name',
+            'revision', 'subscription_required', 'service_url', 'policy_xml', 'content_format', 'openapi_path',
+            'required_product_ids']);
+          requireSafe(api && typeof api === 'object' && !Array.isArray(api), 'Set azure.apim in the API environment overlay');
+          const unknown = Object.keys(api).filter(key => !apiSettings.has(key));
+          requireSafe(unknown.length === 0,
+            'Unsupported azure.apim settings: ' + unknown.join(', ') +
+            '. Application publishing owns only the application API and its policy_xml; manage the APIM service, global policy, and products in separate terragrunt-project-template IaC.' +
+            (unknown.includes('product_ids') ? ' Use required_product_ids only to check that prerequisites already exist.' : ''));
+          for (const value of [env.AZURE_CLIENT_ID, env.AZURE_SUBSCRIPTION_ID, env.AZURE_TENANT_ID]) {
+            requireSafe(uuid.test(value || ''), 'Azure OIDC requires client, subscription and tenant IDs');
+          }
+          const resolved = data.resolveRelease(env, application, inputs, provider, false, target, operation, name);
+          const cloudDirectory = await data.within(blueprint, 'terraform/' + provider);
+          const directory = await data.within(cloudDirectory, target);
+          const scratch = await fs.mkdtemp(path.join(env.RUNNER_TEMP, 'blueprints-native-'));
+          core.setOutput('scratch', scratch);
+          core.setOutput('directory', directory);
+          core.setOutput('cloud_directory', cloudDirectory);
+          const state = await data.readState(exec, scratch, provider, env.DEPLOY_STATE);
+          const release = { name, version: env.DEPLOY_VERSION, image: env.DEPLOY_IMAGE,
+            stage: 'release', operation,
+            environment: env.DEPLOY_ENVIRONMENT, deployment_name: env.DEPLOY_NAME,
+            repository_id: env.GITHUB_REPOSITORY_ID, cluster_name: resolved.cluster || '', resource_group: resolved.resourceGroup,
+            namespace: resolved.namespace, source_path: source, blueprint_path: blueprint, target, mode: resolved.mode,
+            subscription_id: env.AZURE_SUBSCRIPTION_ID || '', tenant_id: env.AZURE_TENANT_ID || '',
+            artifact_path: await data.resolveArtifact(env, source, scratch, provider, resolved.settings,
+              inputs, global, operation, resolved.mode) };
+          const write = (file, payload) => fs.writeFile(path.join(directory, file), JSON.stringify(payload), { mode: 0o600 });
+          await Promise.all([
+            write('inputs.yaml', inputs), write('inputs-global.yaml', global), write('release.yaml', { release }),
+            fs.writeFile(path.join(cloudDirectory, 'state_conf.yaml'), JSON.stringify(state), { mode: 0o600 }),
+          ]);
+          core.setOutput('operation', operation);
+          core.setOutput('mode', resolved.mode);
+          core.setOutput('target', target);
+          core.setOutput('cluster', resolved.clusterId || '');
+          core.setOutput('resource_group', resolved.resourceGroup);
+
+    - name: Authenticate to Azure using federated identity
+      uses: azure/login@v2
+      with:
+        client-id: ${{ inputs.azure_service_id }}
+        tenant-id: ${{ inputs.azure_tenant_id }}
+        subscription-id: ${{ inputs.azure_subscription_id }}
+
+    - name: Terragrunt Plan
+      id: plan
+      if: steps.configure.outputs.operation != 'unlock'
+      uses: actions/github-script@v9
+      env:
+        RUN: ${{ steps.configure.outputs.directory }}
+        TG_TF_PATH: ${{ inputs.iac_engine }}
+        TF_IN_AUTOMATION: 'true'
+        TF_INPUT: 'false'
+        TG_DOWNLOAD_DIR: ${{ steps.configure.outputs.scratch }}/terragrunt-cache
+        ARM_USE_OIDC: 'true'
+        ARM_USE_AZUREAD: 'true'
+        ARM_CLIENT_ID: ${{ inputs.azure_service_id }}
+        ARM_TENANT_ID: ${{ inputs.azure_tenant_id }}
+        ARM_SUBSCRIPTION_ID: ${{ inputs.azure_subscription_id }}
+        OPERATION: ${{ steps.configure.outputs.operation }}
+      with:
+        script: |
+          const fs = require('node:fs/promises');
+          const { createHash } = require('node:crypto');
+          const path = require('node:path');
+          const cwd = process.env.RUN;
+          const opts = { cwd, silent: true };
+          const tg = ['--non-interactive', '--no-color', 'run', '--'];
+          await exec.exec('terragrunt', [...tg, 'init', '-input=false'], opts);
+          const file = path.join(cwd, 'plan.tfplan');
+          const args = ['plan', '-input=false', '-lock-timeout=5m', '-out=' + file];
+          if (process.env.OPERATION === 'destroy') args.push('-destroy');
+          await exec.exec('terragrunt', [...tg, ...args], opts);
+          await fs.chmod(file, 0o600);
+          core.setOutput('digest', createHash('sha256').update(await fs.readFile(file)).digest('hex'));
+
+    - name: Summarize Terragrunt Plan
+      if: steps.configure.outputs.operation != 'unlock'
+      uses: actions/github-script@v9
+      env:
+        RUN: ${{ steps.configure.outputs.directory }}
+        TG_TF_PATH: ${{ inputs.iac_engine }}
+        TF_IN_AUTOMATION: 'true'
+        TF_INPUT: 'false'
+        TG_DOWNLOAD_DIR: ${{ steps.configure.outputs.scratch }}/terragrunt-cache
+        ARM_USE_OIDC: 'true'
+        ARM_USE_AZUREAD: 'true'
+        ARM_CLIENT_ID: ${{ inputs.azure_service_id }}
+        ARM_TENANT_ID: ${{ inputs.azure_tenant_id }}
+        ARM_SUBSCRIPTION_ID: ${{ inputs.azure_subscription_id }}
+      with:
+        script: |
+          const path = require('node:path');
+          const cwd = process.env.RUN;
+          const file = path.join(cwd, 'plan.tfplan');
+          const args = ['--non-interactive', '--no-color', 'run', '--', 'show', '-json', file];
+          const { stdout } = await exec.getExecOutput('terragrunt', args, { cwd, silent: true });
+          const plan = JSON.parse(stdout);
+          const changes = plan?.resource_changes ?? [];
+          if (!/^1\.\d+$/.test(plan?.format_version || '') || !Array.isArray(changes) ||
+              plan.errored || plan.complete === false || plan.deferred_changes?.length || plan.action_invocations?.length) {
+            throw new Error('Cannot review an incomplete or unsupported Azure API plan; refusing to apply');
+          }
+          const owned = new Set(['azurerm_api_management_api', 'azurerm_api_management_api_policy']);
+          const mutations = new Set(['create', 'update', 'delete', 'delete+create', 'create+delete', 'no-op']);
+          const planActions = new Set(['create', 'update', 'delete', 'read', 'no-op', 'forget']);
+          const actions = new Map();
+          for (const change of changes) {
+            const steps = change?.change?.actions;
+            if (!Array.isArray(steps) || !steps.length || !steps.every(item => planActions.has(item))) {
+              throw new Error('Unrecognized Azure API plan change; refusing to apply');
+            }
+            const action = steps.join('+');
+            const hasStateTransfer = change.change.importing != null || change.previous_address != null;
+            const legacyProductLink = change.type === 'azurerm_api_management_product_api';
+            const allowed = change.mode === 'data' ? !hasStateTransfer && ['read', 'no-op'].includes(action) :
+              change.mode === 'managed' && (
+                (owned.has(change.type) && mutations.has(action)) ||
+                (!hasStateTransfer && (action === 'no-op' || (legacyProductLink && action === 'forget')))
+              );
+            if (!allowed) {
+              throw new Error('Azure API plan exceeds application ownership: ' + change.type + ' (' + action + '). ' +
+                (legacyProductLink ? 'Run the normal Azure API state handoff before destroy; do not delete shared product links from app state.' :
+                  'Only the application API and its API-scoped policy may change.'));
+            }
+            actions.set(action, (actions.get(action) || 0) + 1);
+          }
+          core.summary.addHeading('Terragrunt plan').addList(Array.from(actions, ([action, count]) => action + ': ' + count));
+          await core.summary.write();
+
+    - name: Terragrunt Apply
+      if: steps.configure.outputs.operation != 'unlock'
+      uses: actions/github-script@v9
+      env:
+        RUN: ${{ steps.configure.outputs.directory }}
+        TG_TF_PATH: ${{ inputs.iac_engine }}
+        TF_IN_AUTOMATION: 'true'
+        TF_INPUT: 'false'
+        TG_DOWNLOAD_DIR: ${{ steps.configure.outputs.scratch }}/terragrunt-cache
+        ARM_USE_OIDC: 'true'
+        ARM_USE_AZUREAD: 'true'
+        ARM_CLIENT_ID: ${{ inputs.azure_service_id }}
+        ARM_TENANT_ID: ${{ inputs.azure_tenant_id }}
+        ARM_SUBSCRIPTION_ID: ${{ inputs.azure_subscription_id }}
+        PLAN_DIGEST: ${{ steps.plan.outputs.digest }}
+      with:
+        script: |
+          const fs = require('node:fs/promises');
+          const { createHash } = require('node:crypto');
+          const path = require('node:path');
+          const cwd = process.env.RUN;
+          const file = path.join(cwd, 'plan.tfplan');
+          if (createHash('sha256').update(await fs.readFile(file)).digest('hex') !== process.env.PLAN_DIGEST) {
+            throw new Error('The saved Terragrunt plan changed; refusing to apply');
+          }
+          const args = ['--non-interactive', '--no-color', 'run', '--', 'apply', '-input=false', '-lock-timeout=5m', file];
+          await exec.exec('terragrunt', args, { cwd, silent: true });
+
+    - name: Terragrunt Force Unlock
+      if: steps.configure.outputs.operation == 'unlock'
+      uses: actions/github-script@v9
+      env:
+        RUN: ${{ steps.configure.outputs.directory }}
+        TG_TF_PATH: ${{ inputs.iac_engine }}
+        TF_IN_AUTOMATION: 'true'
+        TF_INPUT: 'false'
+        TG_DOWNLOAD_DIR: ${{ steps.configure.outputs.scratch }}/terragrunt-cache
+        ARM_USE_OIDC: 'true'
+        ARM_USE_AZUREAD: 'true'
+        ARM_CLIENT_ID: ${{ inputs.azure_service_id }}
+        ARM_TENANT_ID: ${{ inputs.azure_tenant_id }}
+        ARM_SUBSCRIPTION_ID: ${{ inputs.azure_subscription_id }}
+        LOCK_ID: ${{ inputs.lock_id }}
+      with:
+        script: |
+          const opts = { cwd: process.env.RUN, silent: true };
+          const args = ['--non-interactive', '--no-color', 'run', '--'];
+          await exec.exec('terragrunt', [...args, 'init', '-input=false'], opts);
+          await exec.exec('terragrunt', [...args, 'force-unlock', '-force', process.env.LOCK_ID], opts);
+
+    - name: Remove private deployment files
+      if: always() && steps.configure.outputs.scratch != ''
+      uses: actions/github-script@v9
+      env:
+        RUN: ${{ steps.configure.outputs.scratch }}
+        UNIT: ${{ steps.configure.outputs.directory }}
+        CLOUD: ${{ steps.configure.outputs.cloud_directory }}
+      with:
+        script: |
+          const fs = require('node:fs/promises');
+          const path = require('node:path');
+          const run = process.env.RUN;
+          if (path.dirname(run) !== process.env.RUNNER_TEMP || !path.basename(run).startsWith('blueprints-native-')) {
+            throw new Error('Refusing to clean outside the private work directory');
+          }
+          await fs.rm(run, { recursive: true, force: true });
+          const { UNIT, CLOUD } = process.env;
+          const workspace = await fs.realpath(process.env.GITHUB_WORKSPACE);
+          if (UNIT && CLOUD && CLOUD.startsWith(workspace + path.sep) && path.dirname(UNIT) === CLOUD &&
+              await fs.realpath(UNIT) === UNIT) {
+            const files = ['inputs.yaml', 'inputs-global.yaml', 'release.yaml', 'helm-values.yaml', 'plan.tfplan'];
+            await Promise.all([
+              ...files.map((file) => fs.rm(path.join(UNIT, file), { force: true })),
+              fs.rm(path.join(CLOUD, 'state_conf.yaml'), { force: true }),
+            ]);
+          }

@@ -29,6 +29,10 @@ inputs:
   is_release:
     description: 'The release flag'
     required: true
+  local_image_only:
+    description: Tag the build archive locally; the protected native job selects the publication registry
+    required: false
+    default: 'false'
   default_registry_address:
     description: 'The default registry'
     required: true
@@ -59,6 +63,7 @@ runs:
     # Recover the docker_registry value from the environment file
     - name: Get Docker Registry value if set into the ENV file
       id: docker_registry
+      if: inputs.local_image_only != 'true'
       shell: bash
       env:
         INPUTS_DEFAULT_REGISTRY_ADDRESS: ${{ inputs.default_registry_address }}
@@ -195,7 +200,7 @@ runs:
       uses: ./bp/ci/container/build
       with:
         semver: ${{ inputs.semver }}
-        docker_registry: ${{ steps.docker_registry.outputs.result }}
+        docker_registry: ${{ inputs.local_image_only == 'true' && 'localhost' || steps.docker_registry.outputs.result }}
         docker_inline: ${{ steps.docker_inline.outputs.result }}
         docker_image_name: ${{ steps.docker_image_name.outputs.result }}
         docker_args: ${{ steps.docker_args_env.outputs.result == '' && steps.docker_args_global.outputs.result || steps.docker_args_env.outputs.result }}
