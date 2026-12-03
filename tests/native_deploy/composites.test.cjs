@@ -110,12 +110,46 @@ async function main() {
         const expr = context => new AsyncFunction('exec','core','context','require','process',cfg.with.script)(
           {getExecOutput:async(cmd,args) => ({stdout:cp.execFileSync(cmd,args,{encoding:'utf8'})})},core,context,require,{env}
         );
-        const context = stage === 'preview' ? {eventName:'pull_request',payload:{number:5,action:action==='destroy'?'closed':'opened',
-          pull_request:{head:{repo:{id:action==='fork'?999:101}},base:{repo:{id:101}}}}} : {eventName:action === 'deploy'?'push':'workflow_dispatch'};
-        if (action === 'fork') {
-          await assert.rejects(() => expr(context), /same-repository/);
-          refused++;
-          continue;
+        const pr = { id:505,number:5,state:action==='destroy'?'closed':'open',
+          closed_at:action==='destroy'?'2026-11-01T01:00:00Z':null,
+          head:{repo:{id:action==='fork'?999:101},sha:'a'.repeat(40)},base:{repo:{id:101},ref:'develop'} };
+        const context = stage === 'preview' ? {eventName:'pull_request',repo:{owner:'owner',repo:'app'},
+          payload:{number:5,action:action==='destroy'?'closed':'opened',pull_request:pr}}
+          : {eventName:action === 'deploy'?'push':'workflow_dispatch'};
+        const githubFor = (current) => ({rest:{pulls:{async get(query) {
+          assert.deepEqual(query,{owner:'owner',repo:'app',pull_number:5});
+          if (current instanceof Error) throw current;
+          return {data:current};
+        }}}});
+        if (stage === 'preview') {
+          const [gate] = steps;
+          assert.equal(gate.id,'lifecycle');
+          assert.equal(gate.with['github-token'],'${{ inputs.token }}');
+          const check = current => new AsyncFunction('core','context','require','process','github',gate.with.script)(
+            core,context,require,{env},githubFor(current));
+          if (action === 'fork') {
+            await assert.rejects(() => check(pr), /same-repository/);
+            refused++;
+            continue;
+          }
+          await assert.rejects(() => check({...pr,id:999}), /identity no longer matches/);
+          await assert.rejects(() => check({...pr,head:{...pr.head,repo:{id:999}}}), /identity no longer matches/);
+          await assert.rejects(() => check(Object.assign(new Error('Secret API headers'),{status:403})), {
+            message:'Could not verify the current pull request (HTTP 403); refusing preview changes'
+          });
+          await assert.rejects(() => check(new Error('Network unavailable')), {
+            message:'Could not verify the current pull request; refusing preview changes'
+          });
+          if (action === 'destroy') {
+            await assert.rejects(() => check({...pr,state:'open',closed_at:null}), /Stale preview destroy/);
+            await assert.rejects(() => check({...pr,closed_at:'2026-11-01T02:00:00Z'}), /Stale preview destroy/);
+          } else {
+            await assert.rejects(() => check({...pr,state:'closed'}), /Stale preview deploy/);
+            await assert.rejects(() => check({...pr,head:{...pr.head,sha:'b'.repeat(40)}}), /Stale preview deploy/);
+            await assert.rejects(() => check({...pr,base:{...pr.base,ref:'main'}}), /Stale preview deploy/);
+          }
+          await check(pr);
+          assert.equal(results.helper,path.join(folder,'deployment-inputs.cjs'));
         }
         if (stage === 'api') {
           await saveGlobal({...data, cloud_type:'apim'});
@@ -171,17 +205,16 @@ async function main() {
           assert.strictEqual(helm.ingress.enabled,false);
           if (stage === 'preview') assert.equal(helm.ingress.rules[0].host,'sample-pr5.previews.example.com');
         }
-        const mock = async (step, more={}) => {
-          const calls=[];
-          const proc = {env:{RUN:staged,OPERATION:action,LOCK_ID:uuid,...more}};
-          await new AsyncFunction('exec','core','context','require','process',step.with.script)({
+        const mock = async (step, more={}, current=pr, calls=[]) => {
+          const proc = {env:{...env,RUN:staged,OPERATION:action,LOCK_ID:uuid,PREVIEW_HELPER:results.helper,...more}};
+          await new AsyncFunction('exec','core','context','require','process','github',step.with.script)({
             exec:async(cmd,args,opts)=>{
               assert.equal(cmd,'terragrunt');
               assert.ok(opts.silent && opts.cwd===staged);
               calls.push(args.slice(4));
               if (args[4]==='plan') await fs.writeFile(path.join(staged,'plan.tfplan'),'synthetic plan');
             }
-          },core,context,require,proc);
+          },core,context,require,proc,githubFor(current));
           return calls;
         };
         if (action === 'unlock') {
@@ -194,6 +227,15 @@ async function main() {
           const [applied] = await mock(apply,{PLAN_DIGEST:results.digest});
           assert.equal(applied.at(-1),path.join(staged,'plan.tfplan'));
           await assert.rejects(() => mock(apply,{PLAN_DIGEST:'incorrect'}),/plan changed/);
+          if (stage === 'preview') {
+            const changed = {...pr,state:action === 'deploy' ? 'closed' : 'open'};
+            const calls=[];
+            assert.equal(apply.with['github-token'],'${{ inputs.token }}');
+            await assert.rejects(() => mock(apply,{PLAN_DIGEST:results.digest},changed,calls), /Stale preview/);
+            await assert.rejects(() => mock(apply,{PLAN_DIGEST:results.digest},new Error('Network unavailable'),calls),
+              /Could not verify the current pull request/);
+            assert.deepEqual(calls,[]);
+          }
         }
         checked++;
       } finally {

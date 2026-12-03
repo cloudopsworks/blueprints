@@ -54,6 +54,39 @@ function releaseOperation(env, context) {
   return operation;
 }
 
+async function requireCurrentPreview(github, context, env) {
+  const { number, action, pull_request: eventPr } = context.payload;
+  const { owner, repo } = context.repo;
+  const destroying = env.DEPLOY_DESTROY === 'true';
+  const sameRepository = pr => String(pr?.base?.repo?.id) === env.GITHUB_REPOSITORY_ID &&
+    pr?.head?.repo?.id === pr?.base?.repo?.id;
+  requireSafe(context.eventName === 'pull_request' && owner && repo && Number.isSafeInteger(number) && number > 0 &&
+    env.DEPLOY_PR === 'pr' + number && env.DEPLOY_UNLOCK === 'false' && ['true', 'false'].includes(env.DEPLOY_DESTROY) &&
+    Number.isSafeInteger(eventPr?.id) && eventPr.id > 0 && eventPr.number === number && sameRepository(eventPr) &&
+    (destroying ? action === 'closed' : ['opened', 'synchronize', 'edited', 'reopened'].includes(action)),
+    'Expected the exact same-repository pull request and preview operation');
+  let current;
+  try {
+    ({ data: current } = await github.rest.pulls.get({ owner, repo, pull_number: number }));
+  } catch (error) {
+    const status = error?.status;
+    const reason = Number.isInteger(status) && status >= 400 && status <= 599 ? ' (HTTP ' + status + ')' : '';
+    throw new Error('Could not verify the current pull request' + reason + '; refusing preview changes');
+  }
+  requireSafe(current?.id === eventPr.id && current.number === number && sameRepository(current),
+    'Current pull request identity no longer matches the preview event');
+  if (destroying) {
+    requireSafe(eventPr.state === 'closed' && Number.isFinite(Date.parse(eventPr.closed_at)) &&
+      current.state === 'closed' && current.closed_at === eventPr.closed_at,
+      'Stale preview destroy: pull request is no longer closed by this event');
+  } else {
+    requireSafe(eventPr.state === 'open' && current.state === 'open' &&
+      eventPr.head?.sha && current.head?.sha === eventPr.head.sha &&
+      eventPr.base?.ref && current.base?.ref === eventPr.base.ref,
+      'Stale preview deploy: pull request is closed or its head or base changed');
+  }
+}
+
 async function mergeYaml(exec, files) {
   const { stdout } = await exec.getExecOutput('yq',
     ['eval-all', '-o=json', '. as $item ireduce ({}; . * $item)', ...files], { silent: true });
@@ -258,5 +291,5 @@ async function verifyStaticArtifact(directory, provider, settings = {}) {
   requireSafe(required.size === 0, 'Static build is missing required documents: ' + [...required].join(', '));
 }
 
-module.exports = { requireSafe, uuid, within, normalize, readApplication, releaseOperation, readInputs,
+module.exports = { requireSafe, uuid, within, normalize, readApplication, releaseOperation, requireCurrentPreview, readInputs,
   readState, resolveRelease, resolveArtifact, readHelm, stageHelmFiles, verifyStaticArtifact };

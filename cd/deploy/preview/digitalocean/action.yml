@@ -10,7 +10,7 @@ inputs:
     required: false
     default: 'kubernetes'
   token:
-    description: 'GitHub token for the tool setup and artifact download'
+    description: 'GitHub token with pull requests read access for preview validation and tool setup'
     required: true
   terraform_state_conf:
     description: 'Environment''s typed Terraform backend configuration'
@@ -107,6 +107,27 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Verify current pull request lifecycle
+      id: lifecycle
+      uses: actions/github-script@v9
+      env:
+        DEPLOY_BLUEPRINT: ${{ inputs.blueprint_path }}
+        DEPLOY_PR: ${{ inputs.pull_request_name }}
+        DEPLOY_DESTROY: ${{ inputs.destroy }}
+        DEPLOY_UNLOCK: ${{ inputs.unlock }}
+      with:
+        github-token: ${{ inputs.token }}
+        script: |
+          const fs = require('node:fs/promises');
+          const path = require('node:path');
+          const workspace = path.resolve(process.env.GITHUB_WORKSPACE);
+          const helper = path.resolve(workspace, process.env.DEPLOY_BLUEPRINT, 'cd/deploy/common/deployment-inputs.cjs');
+          if (!helper.startsWith(workspace + path.sep) || await fs.realpath(helper) !== helper) {
+            throw new Error('Invalid Blueprint checkout path');
+          }
+          await require(helper).requireCurrentPreview(github, context, process.env);
+          core.setOutput('helper', helper);
+
     - name: IAC Setup
       uses: ./bp/cd/deploy/common/iac
       with:
@@ -166,13 +187,7 @@ runs:
             'Deployment provider must match inputs-global.yaml');
           requireSafe(['kubernetes', 'appplatform', 'static'].includes(configured), 'Unsupported native deployment target');
           const operation = data.releaseOperation(env, context);
-          const pr = context.payload.pull_request;
-          requireSafe(global.preview?.enabled === true && context.eventName === 'pull_request' &&
-            String(pr?.base?.repo?.id) === env.GITHUB_REPOSITORY_ID && pr?.head?.repo?.id === pr?.base?.repo?.id &&
-            env.DEPLOY_PR === 'pr' + context.payload.number &&
-            ((context.payload.action === 'closed' && operation === 'destroy') ||
-             (['opened', 'synchronize', 'edited', 'reopened'].includes(context.payload.action) && operation === 'deploy')),
-            'Expected the exact same-repository pull request and preview operation');
+          requireSafe(global.preview?.enabled === true, 'Native preview deployment is not enabled');
           const name = env.DEPLOY_RELEASE + '-' + env.DEPLOY_PR;
           const target = 'kubernetes';
           const overlay = 'preview/inputs.yaml';
@@ -321,6 +336,10 @@ runs:
       if: steps.configure.outputs.operation != 'unlock'
       uses: actions/github-script@v9
       env:
+        PREVIEW_HELPER: ${{ steps.lifecycle.outputs.helper }}
+        DEPLOY_PR: ${{ inputs.pull_request_name }}
+        DEPLOY_DESTROY: ${{ inputs.destroy }}
+        DEPLOY_UNLOCK: ${{ inputs.unlock }}
         RUN: ${{ steps.configure.outputs.directory }}
         TG_TF_PATH: ${{ inputs.iac_engine }}
         TF_IN_AUTOMATION: 'true'
@@ -338,6 +357,7 @@ runs:
         SPACES_SECRET_ACCESS_KEY: ${{ inputs.spaces_secret_access_key }}
         PLAN_DIGEST: ${{ steps.plan.outputs.digest }}
       with:
+        github-token: ${{ inputs.token }}
         script: |
           const fs = require('node:fs/promises');
           const { createHash } = require('node:crypto');
@@ -347,6 +367,8 @@ runs:
           if (createHash('sha256').update(await fs.readFile(file)).digest('hex') !== process.env.PLAN_DIGEST) {
             throw new Error('The saved Terragrunt plan changed; refusing to apply');
           }
+          // A close or reopen may arrive while this job is planning.
+          await require(process.env.PREVIEW_HELPER).requireCurrentPreview(github, context, process.env);
           const args = ['--non-interactive', '--no-color', 'run', '--', 'apply', '-input=false', '-lock-timeout=5m', file];
           await exec.exec('terragrunt', args, { cwd, silent: true });
 
