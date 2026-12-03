@@ -18,7 +18,7 @@ include "root" {
 }
 
 terraform {
-  source = "git::https://github.com/cloudopsworks/terraform-module-digitalocean-doks-helm-deploy.git//?ref=e380d0b997a6f526c067adc7f7275bd6b83ca30a"
+  source = "git::https://github.com/cloudopsworks/terraform-module-digitalocean-doks-helm-deploy.git//?ref=v1.0.0"
 }
 
 generate "provider" {

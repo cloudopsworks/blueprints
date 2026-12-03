@@ -18,7 +18,7 @@ include "root" {
 }
 
 terraform {
-  source = "git::https://github.com/cloudopsworks/terraform-module-digitalocean-spaces-static-site-deploy.git//?ref=1150fa3f979118f34d0a3d45b7d235022f34e6fd"
+  source = "git::https://github.com/cloudopsworks/terraform-module-digitalocean-spaces-static-site-deploy.git//?ref=v1.0.0"
 }
 
 generate "provider" {

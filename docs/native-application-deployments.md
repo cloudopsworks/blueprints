@@ -35,15 +35,15 @@ Each Terragrunt unit pins an independently versioned root module. No umbrella mo
 
 | Unit | Terraform module |
 | --- | --- |
-| Azure Web App | [Web App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-webapp-deploy/tree/4fa16eb27433ab30abe7da0ae697f9c7c39a6f4d) |
-| Azure Functions | [Function App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-function-app-deploy/tree/e556e6f8766316ff80a43ac543aed417d9e14654) |
-| Azure Container Apps | [Container App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-container-app-deploy/tree/2cea73eca98fc1ac7c7eac1e8bce4dd12721bd09) |
-| Azure Storage static site | [Storage static site deploy](https://github.com/cloudopsworks/terraform-module-azurerm-storage-static-site-deploy/tree/81be45fda7362eedf7434869ad59ede31c026468) |
-| Azure APIM (API companion) | [API Management APIs deploy](https://github.com/cloudopsworks/terraform-module-azurerm-api-management-apis-deploy/tree/118f010ec3dff500b6c364e4caed77e012435192) |
-| AKS | [AKS Helm deploy](https://github.com/cloudopsworks/terraform-module-azurerm-aks-helm-deploy/tree/7199c0b9bc2e1c602821c126e250f3b2cbd98642) |
-| DigitalOcean App Platform | [App Platform deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-app-platform-deploy/tree/464690d954999627405e7291d17e4671acebab37) |
-| DigitalOcean Spaces static site | [Spaces static site deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-spaces-static-site-deploy/tree/1150fa3f979118f34d0a3d45b7d235022f34e6fd) |
-| DOKS | [DOKS Helm deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-doks-helm-deploy/tree/e380d0b997a6f526c067adc7f7275bd6b83ca30a) |
+| Azure Web App | [Web App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-webapp-deploy/tree/v1.0.0) |
+| Azure Functions | [Function App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-function-app-deploy/tree/v1.0.0) |
+| Azure Container Apps | [Container App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-container-app-deploy/tree/v1.0.0) |
+| Azure Storage static site | [Storage static site deploy](https://github.com/cloudopsworks/terraform-module-azurerm-storage-static-site-deploy/tree/v1.0.0) |
+| Azure APIM (API companion) | [API Management APIs deploy](https://github.com/cloudopsworks/terraform-module-azurerm-api-management-apis-deploy/tree/v1.0.0) |
+| AKS | [AKS Helm deploy](https://github.com/cloudopsworks/terraform-module-azurerm-aks-helm-deploy/tree/v1.0.0) |
+| DigitalOcean App Platform | [App Platform deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-app-platform-deploy/tree/v1.0.0) |
+| DigitalOcean Spaces static site | [Spaces static site deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-spaces-static-site-deploy/tree/v1.0.0) |
+| DOKS | [DOKS Helm deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-doks-helm-deploy/tree/v1.0.0) |
 
 The AKS root contains the same implementation and resource addresses as the previously pinned `terraform-azure-aks-helm//modules/blueprint`. For that **Blueprint submodule only**, use the new source in the same Terragrunt unit; no import or state move is needed. The old repository’s published releases and its different legacy root module are unchanged. Do not repoint a consumer of the legacy root as part of this migration.
 
