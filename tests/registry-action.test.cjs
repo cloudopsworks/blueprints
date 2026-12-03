@@ -131,3 +131,13 @@ test('only the verified published digest gets secondary tags', async t => {
   await assert.rejects(() => invoke('publish_native', env, {exec: mock('other/repo@' + digest)}), /selected registry/);
   await assert.rejects(() => invoke('publish_native', env, {exec: mock(image, 'sha256:' + 'c'.repeat(64))}), /could not be verified/);
 });
+
+test('native image archives are tagged locally; legacy builds still resolve their configured registry', () => {
+  for (const family of ['docker', 'nodejs']) {
+    const action = JSON.parse(execFileSync('yq', ['-o=json', '.', path.join(__dirname, '../ci', family, 'container/action.yml')]));
+    assert.equal(action.inputs.local_image_only.default, 'false');
+    assert.equal(action.runs.steps.find(s => s.id === 'docker_registry').if, "inputs.local_image_only != 'true'");
+    const build = action.runs.steps.find(s => s.uses === './bp/ci/container/build');
+    assert.equal(build.with.docker_registry, "${{ inputs.local_image_only == 'true' && 'localhost' || steps.docker_registry.outputs.result }}");
+  }
+});
