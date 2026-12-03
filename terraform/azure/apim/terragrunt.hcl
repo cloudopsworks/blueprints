@@ -8,8 +8,9 @@
 #
 
 locals {
-  config   = yamldecode(file("${get_terragrunt_dir()}/inputs.yaml"))
-  release  = yamldecode(file("${get_terragrunt_dir()}/release.yaml")).release
+  config  = yamldecode(file("${get_terragrunt_dir()}/inputs.yaml"))
+  release = yamldecode(file("${get_terragrunt_dir()}/release.yaml")).release
+  # Only the published singleton uses the legacy nested settings contract.
   settings = try(local.config.azure.apim, {})
   catalog  = can(local.release.apis)
 }
@@ -30,9 +31,10 @@ generate "provider" {
 }
 
 inputs = {
-  apis         = try(local.release.apis, null)
-  release_name = local.release.name
-  settings     = local.catalog ? null : merge(local.settings, { resource_group = coalesce(try(local.settings.resource_group, null), local.release.resource_group) })
+  azure_configuration = try(local.release.azure_configuration, null)
+  apis                = try(local.release.apis, null)
+  release_name        = local.release.name
+  settings            = local.catalog ? null : merge(local.settings, { resource_group = coalesce(try(local.settings.resource_group, null), local.release.resource_group) })
   artifact = {
     version      = local.release.version
     openapi_path = try(local.release.artifact_path != "" ? local.release.artifact_path : null, null)

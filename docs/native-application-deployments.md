@@ -39,7 +39,7 @@ Each Terragrunt unit pins an independently versioned root module. No umbrella mo
 | Azure Functions | [Function App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-function-app-deploy/tree/v1.0.0) |
 | Azure Container Apps | [Container App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-container-app-deploy/tree/v1.0.0) |
 | Azure Storage static site | [Storage static site deploy](https://github.com/cloudopsworks/terraform-module-azurerm-storage-static-site-deploy/tree/v1.0.0) |
-| Azure APIM (API companion) | [API Management APIs deploy](https://github.com/cloudopsworks/terraform-module-azurerm-api-management-apis-deploy/tree/v1.0.0) |
+| Azure APIM (API companion) | API Management APIs deploy: [catalog module pin](../terraform/azure/apim/catalog/main.tf) · [legacy singleton v1.0.0](https://github.com/cloudopsworks/terraform-module-azurerm-api-management-apis-deploy/tree/v1.0.0) |
 | AKS | [AKS Helm deploy](https://github.com/cloudopsworks/terraform-module-azurerm-aks-helm-deploy/tree/v1.0.0) |
 | DigitalOcean App Platform | [App Platform deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-app-platform-deploy/tree/v1.0.0) |
 | DigitalOcean Spaces static site | [Spaces static site deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-spaces-static-site-deploy/tree/v1.0.0) |
@@ -59,23 +59,30 @@ On both Terraform and OpenTofu, populated synthetic plans retained the existing 
   `azure_apim` for Azure API Management. For each API in the inventory,
   add a matching entry to the list for the cloud you deploy to. Each provider
   reads only its own list. Set
-  environment-level `azure.apim.api_management_name` to an **existing** APIM
-  service and select its `azure.apim.resource_group`. Both lists use
+  `azure.api_management_name` and `azure.resource_group` in the API environment
+  file to select an **existing** APIM service. Both lists use
   `file_name` for the spec stem under the shared `api_files_dir` (set in
   `inputs-global.yaml`, default `apifiles`). The two entries may use the same spec
   or different specs. JSON is preferred over YAML. APIM import supports
   [OpenAPI 3.0.0–3.0.3, OpenAPI 3.1.0 (import only), and Swagger 2.0 JSON](https://learn.microsoft.com/en-us/azure/api-management/api-management-api-import-restrictions).
   Set `path` directly on an `azure_apim` entry to override its default route
   (`name/version`); AWS `mapping` has no effect on Azure. Routes must be
-  distinct. Optional `display_name`, `service_url`, `subscription_required`
-  and API-level `policy_xml` are fields on the same entry. All APIs in the
-  catalog use one saved plan and one API-specific Terraform state, separate
+  distinct. Keep API identity and presentation (such as `display_name`) on the
+  entry. Set `service_url`, `subscription_required`, `required_product_ids`,
+  and `policy_xml` once under `azure:` if they apply to multiple APIs.
+  A non-null field on an `azure_apim` entry replaces that default for only
+  that API. For example, `subscription_required: false` disables the
+  requirement and `required_product_ids: []` clears inherited product checks.
+  A default policy is installed separately on each inheriting **API**, never
+  on the APIM service. A per-API policy replaces it; XML is not merged.
+  As with AWS, the Terraform module receives the environment configuration
+  (`azure_configuration`) separately from one API definition (`apim_definition`).
+  All APIs in the catalog use one saved plan and one API-specific Terraform state, separate
   from the primary workload. The APIM service, its **global policy**, shared products,
   and product memberships belong in the infrastructure owner's
   `terragrunt-project-template` implementation. Neither application deploy nor
   destroy manages them. If an API requires particular products, list their existing
-  identifiers in that entry's `required_product_ids`, or set
-  `azure.apim.required_product_ids` once as the environment default. Deployment reads them and fails
+  identifiers in `required_product_ids`. Deployment reads them and fails
   if they cannot be found; it does not create them or enroll the API. Leave the list
   empty if there is no such prerequisite. The app identity needs read access to any
   listed products, not permission to write products or the service-wide policy.

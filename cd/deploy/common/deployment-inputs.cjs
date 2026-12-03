@@ -95,7 +95,7 @@ async function mergeYaml(exec, files) {
   return data;
 }
 
-async function readInputs(exec, application, overlay, provider, operation, preview) {
+async function readEnvironmentInputs(exec, application, overlay, provider, operation, preview) {
   const { config, global } = application;
   const overlayFile = await within(config, overlay);
   const overlayData = await readYaml(exec, overlayFile);
@@ -106,7 +106,11 @@ async function readInputs(exec, application, overlay, provider, operation, previ
   if (!preview && operation === 'deploy') {
     requireSafe(inputs.disable_deploy !== true, 'Deployment is disabled for the selected configuration');
   }
-  return inputs;
+  return { inputs, overlay: overlayData };
+}
+
+async function readInputs(...args) {
+  return (await readEnvironmentInputs(...args)).inputs;
 }
 
 function validateApimSettings(settings, allowed, label) {
@@ -120,8 +124,6 @@ function validateApimSettings(settings, allowed, label) {
 }
 
 async function readApimArtifact(exec, directory, stem) {
-  requireSafe(typeof stem === 'string' && stem.split('/').every(s => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(s)),
-    'API file_name must be a relative spec stem under api_files_dir');
   for (const ext of ['json', 'yaml', 'yml']) {
     const relative = stem + '.' + ext;
     const file = await fs.lstat(path.join(directory, relative)).catch(error => {
@@ -140,28 +142,33 @@ async function readApimArtifact(exec, directory, stem) {
   throw new Error('API file not found in api_files_dir: ' + stem);
 }
 
-async function readApimCatalog(exec, application, inputs, env, release, operation) {
+async function readApimCatalog(exec, application, overlay, env, release, operation, legacySettings = overlay.azure?.apim) {
   const { config, global, source } = application;
-  const settings = inputs.azure?.apim;
-  const baseFields = ['api_management_name', 'resource_group', 'required_product_ids'];
-  const apiFields = ['path', 'display_name', 'revision', 'service_url', 'subscription_required', 'policy_xml', 'content_format'];
-  const definitions = inputs.azure_apim;
-  const legacy = Boolean(env.DEPLOY_ARTIFACT) || ['openapi_path', ...apiFields].some(key => Object.hasOwn(settings || {}, key));
-  if (legacy) {
-    requireSafe(!Object.hasOwn(inputs, 'azure_apim'), 'Do not mix legacy root Azure API settings or artifact_path with the azure_apim list');
-    validateApimSettings(settings, [...baseFields, ...apiFields, 'openapi_path'], 'azure.apim');
+  const settings = overlay.azure;
+  const serviceFields = ['api_management_name', 'resource_group'];
+  const defaultFields = ['service_url', 'subscription_required', 'required_product_ids', 'policy_xml'];
+  const apiFields = ['path', 'display_name', 'revision', 'content_format'];
+  const definitions = overlay.azure_apim;
+  const legacy = env.DEPLOY_ARTIFACT || ['openapi_path', ...apiFields, 'service_url', 'subscription_required', 'policy_xml']
+    .some(key => Object.hasOwn(legacySettings || {}, key));
+  if (!Object.hasOwn(overlay, 'azure_apim') && legacy) {
+    requireSafe(![...defaultFields, 'api_management_name'].some(key => Object.hasOwn(settings || {}, key)),
+      'Do not mix flat Azure API defaults with a legacy singleton; set azure_apim for a catalog');
+    validateApimSettings(legacySettings, [...serviceFields, ...apiFields, ...defaultFields, 'openapi_path'], 'azure.apim');
     return null;
   }
 
   requireSafe(Array.isArray(definitions) && definitions.length > 0,
     'Set a non-empty azure_apim list in the API environment overlay; apigw_definitions is for AWS');
-  validateApimSettings(settings, baseFields, 'azure.apim');
+  requireSafe(!Object.hasOwn(settings || {}, 'apim') && !env.DEPLOY_ARTIFACT,
+    'Do not mix legacy azure.apim or artifact_path with azure_apim; put shared API defaults directly under azure');
+  validateApimSettings(settings, [...serviceFields, ...defaultFields], 'azure');
   const resource_group = settings.resource_group || env.AZURE_RG;
   requireSafe(typeof resource_group === 'string' && /^[A-Za-z0-9_.()-]{1,90}$/.test(resource_group),
-    'Set a valid azure.apim.resource_group or Azure environment resource group');
+    'Set a valid azure.resource_group or Azure environment resource group');
   requireSafe(typeof settings.api_management_name === 'string' &&
     /^[A-Za-z][A-Za-z0-9-]{0,48}[A-Za-z0-9]$/.test(settings.api_management_name),
-    'Set azure.apim.api_management_name to a pre-provisioned service');
+    'Set azure.api_management_name to a pre-provisioned service');
   const catalog = await readYaml(exec, await within(config, 'apigw/apis-global.yaml'));
   requireSafe(Array.isArray(catalog.apis) && catalog.apis.length > 0,
     'Define apis in apis-global.yaml and matching azure_apim entries in the API environment overlay');
@@ -185,7 +192,9 @@ async function readApimCatalog(exec, application, inputs, env, release, operatio
     const definition = byKey.get(key);
     requireSafe(!Object.hasOwn(apis, key) && definition, 'Missing or duplicate API definition: ' + key);
     const { name, version, file_name, api_name = [release, name, version].join('-'), ...overrides } = definition;
-    validateApimSettings(overrides, [...apiFields, 'required_product_ids'], 'azure_apim[' + key + ']');
+    validateApimSettings(overrides, [...apiFields, ...defaultFields], 'azure_apim[' + key + ']');
+    requireSafe(typeof file_name === 'string' && file_name.split('/').every(s => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(s)),
+      'API file_name must be a relative spec stem under api_files_dir');
     requireSafe(typeof api_name === 'string' && /^[a-z0-9][a-z0-9_.-]{0,79}$/.test(api_name) &&
       !api_name.includes('..') && !apiNames.has(api_name), 'Invalid or duplicate APIM API name: ' + key);
     const apiPath = overrides.path ?? key;
@@ -196,16 +205,17 @@ async function readApimCatalog(exec, application, inputs, env, release, operatio
     apiNames.add(api_name);
     apiPaths.add(route);
     const artifact = { version: env.DEPLOY_VERSION, destroy: operation !== 'deploy' };
+    const apim_definition = { ...definition, path: apiPath };
     if (directory) {
       const spec = await readApimArtifact(exec, directory, file_name);
       artifact.openapi_path = spec.artifact;
       requireSafe(overrides.content_format == null || overrides.content_format === spec.contentFormat,
         'APIM content_format does not match the spec selected by file_name: ' + key);
-      overrides.content_format = spec.contentFormat;
+      apim_definition.content_format = spec.contentFormat;
     }
-    apis[key] = { api_name, settings: { ...settings, resource_group, ...overrides, path: apiPath }, artifact };
+    apis[key] = { api_name, apim_definition, artifact };
   }
-  return apis;
+  return { azure_configuration: { ...settings, resource_group }, apis };
 }
 
 async function readState(exec, directory, provider, text) {
@@ -390,5 +400,5 @@ async function verifyStaticArtifact(directory, provider, settings = {}) {
   requireSafe(required.size === 0, 'Static build is missing required documents: ' + [...required].join(', '));
 }
 
-module.exports = { requireSafe, uuid, within, normalize, readApplication, releaseOperation, requireCurrentPreview, readInputs, readApimCatalog,
+module.exports = { requireSafe, uuid, within, normalize, readApplication, releaseOperation, requireCurrentPreview, readInputs, readEnvironmentInputs, readApimCatalog,
   readState, resolveRelease, resolveArtifact, readHelm, stageHelmFiles, verifyStaticArtifact };

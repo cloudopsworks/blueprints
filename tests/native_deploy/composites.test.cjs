@@ -215,17 +215,22 @@ async function main() {
             assert.equal(Object.hasOwn(api,'product_ids'),false);
           }
           const entries = [
-            {name:'orders',version:'v1',file_name:'orders',policy_xml:'<policies/>'},
+            {name:'orders',version:'v1',file_name:'orders',subscription_required:false,required_product_ids:[]},
             {name:'status',version:'v2',file_name:'status',path:'health'},
           ];
+          const service = {resource_group:'deploy-rg',api_management_name:'shared-apim',
+            service_url:'https://api.example.com',subscription_required:true,
+            required_product_ids:['shared-product'],policy_xml:'<policies/>'};
           const inventory = entries.map(({name,version})=>({name,version}));
           await fs.writeFile(path.join(vars,'apigw/apis-global.yaml'),JSON.stringify({apis:inventory}));
           await fs.writeFile(path.join(vars,'apigw/apis-dev.yaml'),JSON.stringify({
-            azure:{apim:{resource_group:'deploy-rg',api_management_name:'shared-apim'}},
+            azure:service,
             apigw_definitions:[{...inventory[0],file_name:'aws-only',mapping:'aws-orders'}],
             azure_apim:entries,
           }));
-          await saveGlobal({...data,api_files_dir:'openapis'});
+          await saveGlobal({...data,api_files_dir:'openapis',azure:{
+            ...data.azure, resource_group:'application-rg', cluster_name:'app-aks', webapp:{name:'app-web'},
+          }});
           if (action === 'deploy') {
             const documents = path.join(dir,'source/openapis');
             await fs.mkdir(documents);
@@ -237,8 +242,13 @@ async function main() {
           const catalog = (await read('release.yaml')).release;
           assert.deepEqual(Object.keys(catalog.apis),['orders/v1','status/v2']);
           assert.deepEqual(JSON.parse(results.catalog_keys),Object.keys(catalog.apis));
-          assert.equal(catalog.apis['orders/v1'].settings.path,'orders/v1');
-          assert.equal(catalog.apis['status/v2'].settings.path,'health');
+          assert.deepEqual(catalog.azure_configuration,service);
+          for (const entry of entries) {
+            const key = entry.name + '/' + entry.version;
+            const expected = {...entry,path:entry.path || key};
+            if (action==='deploy') expected.content_format = 'openapi+json';
+            assert.deepEqual(catalog.apis[key].apim_definition,expected);
+          }
           assert.equal(catalog.apis['orders/v1'].artifact.destroy,action!=='deploy');
           assert.equal(catalog.apis['orders/v1'].artifact.openapi_path,
             action==='deploy' ? path.join(dir,'source/openapis/orders.json') : undefined);

@@ -7,12 +7,19 @@ const { execFileSync } = require('node:child_process');
 const data = require('../../cd/deploy/common/deployment-inputs.cjs');
 
 const exec = { getExecOutput: async (cmd, args) => ({ stdout: execFileSync(cmd, args, { encoding: 'utf8' }) }) };
-const globalDefaults = { resource_group: 'rg-existing', api_management_name: 'apim-existing', required_product_ids: ['platform-owned'] };
+const environmentDefaults = {
+  resource_group: 'rg-existing',
+  api_management_name: 'apim-existing',
+  service_url: 'https://default.example.com',
+  subscription_required: true,
+  required_product_ids: ['platform-owned'],
+  policy_xml: '<policies><inbound><base /></inbound></policies>',
+};
 const definitions = [
   { name: 'orders', version: 'v1', file_name: 'orders', path: 'orders/v1', policy_xml: '<policies/>' },
   { name: 'orders', version: 'v2', file_name: 'nested/orders-v2', path: 'orders/v2', api_name: 'retained-old-id' },
 ];
-const inputs = () => ({ azure: { apim: structuredClone(globalDefaults) }, azure_apim: structuredClone(definitions) });
+const inputs = () => ({ azure: structuredClone(environmentDefaults), azure_apim: structuredClone(definitions) });
 const openApi = { openapi: '3.0.1', info: { title: 'Orders', version: 'v1' }, paths: {} };
 const catalog = definitions.map(({ name, version }) => ({ name, version }));
 
@@ -63,34 +70,47 @@ test('Azure list selects each shared catalog version and reads specs from the co
   await fs.writeFile(p.join(specs, 'orders.json'), JSON.stringify(openApi));
   const cfg = inputs();
   cfg.aws = { stage: 'dev' };
-  const apis = await read(cfg);
+  const { azure_configuration, apis } = await read(cfg);
   assert.deepEqual(Object.keys(apis), ['orders/v1', 'orders/v2']);
+  assert.deepEqual(azure_configuration, cfg.azure);
   assert.equal(apis['orders/v1'].api_name, 'sample-app-orders-v1');
-  assert.equal(apis['orders/v1'].settings.content_format, 'openapi+json');
-  assert.equal(apis['orders/v1'].settings.policy_xml, '<policies/>');
-  assert.deepEqual(apis['orders/v1'].settings.required_product_ids, ['platform-owned']);
+  assert.equal(apis['orders/v1'].apim_definition.content_format, 'openapi+json');
   assert.equal(apis['orders/v1'].artifact.openapi_path, p.join(specs, 'orders.json'));
   assert.equal(apis['orders/v2'].api_name, 'retained-old-id');
-  assert.equal(apis['orders/v2'].settings.content_format, 'openapi');
-  assert.equal(apis['orders/v2'].settings.api_management_name, 'apim-existing');
+  assert.equal(apis['orders/v2'].apim_definition.content_format, 'openapi');
   assert.equal(apis['orders/v2'].artifact.openapi_path, p.join(specs, 'nested/orders-v2.yaml'));
 });
 
 test('default apifiles folder works, and destroy/unlock can use the same catalog after specs are removed', async t => {
   const { specs, read } = await fixture(t, 'apifiles');
   const deploy = await read(inputs(), 'deploy', {}, {});
-  assert.equal(deploy['orders/v1'].artifact.openapi_path, p.join(specs, 'orders.yaml'));
+  assert.equal(deploy.apis['orders/v1'].artifact.openapi_path, p.join(specs, 'orders.yaml'));
   await fs.rm(specs, { recursive: true });
   for (const action of ['destroy', 'unlock']) {
-    const apis = await read(inputs(), action);
+    const { apis } = await read(inputs(), action);
     assert.deepEqual(Object.keys(apis), ['orders/v1', 'orders/v2']);
     assert.deepEqual(apis['orders/v1'].artifact, { version: '1.2.3', destroy: true });
   }
 });
 
+test('Azure catalog passes defaults and explicit per-API overrides separately to IaC', async t => {
+  const { read } = await fixture(t);
+  const cfg = inputs();
+  const [withOverrides, withDefaults] = cfg.azure_apim;
+  Object.assign(withOverrides, {
+    service_url: 'https://orders.example.com',
+    subscription_required: false,
+    required_product_ids: [],
+  });
+  const { azure_configuration, apis } = await read(cfg);
+  assert.deepEqual(azure_configuration, cfg.azure);
+  assert.deepEqual(apis['orders/v1'].apim_definition, { ...withOverrides, content_format: 'openapi' });
+  assert.deepEqual(apis['orders/v2'].apim_definition, { ...withDefaults, content_format: 'openapi' });
+});
+
 test('legacy explicit OpenAPI remains a singleton even when the AWS catalog exists', async t => {
   const { read } = await fixture(t);
-  const legacyFixture = { azure: { apim: { ...globalDefaults, path: 'orders', openapi_path: 'specs/orders.yaml' } } };
+  const legacyFixture = { azure: { apim: { ...environmentDefaults, path: 'orders', openapi_path: 'specs/orders.yaml' } } };
   assert.equal(await read(legacyFixture), null);
   legacyFixture.apigw_definitions = [{ name: 'orders', version: 'v1', file_name: 'orders', mapping: 'aws/orders' }];
   assert.equal(await read(legacyFixture), null);
@@ -98,8 +118,10 @@ test('legacy explicit OpenAPI remains a singleton even when the AWS catalog exis
   assert.equal(await read(legacyFixture, 'destroy'), null);
   assert.equal(await read(legacyFixture, 'unlock'), null);
   const mixed = inputs();
-  mixed.azure.apim.openapi_path = 'specs/orders.yaml';
-  await assert.rejects(read(mixed), /Do not mix legacy/);
+  mixed.azure.apim = { ...environmentDefaults, openapi_path: 'specs/orders.yaml' };
+  await assert.rejects(read(mixed), /mix|Unsupported azure/i);
+  mixed.azure.apim = { api_management_name: 'another-service' };
+  await assert.rejects(read(mixed), /mix|Unsupported azure/i);
 });
 
 test('Azure path defaults to name/version and ignores AWS API definitions', async t => {
@@ -109,14 +131,15 @@ test('Azure path defaults to name/version and ignores AWS API definitions', asyn
   first.path = 'example/orders/one';
   first.display_name = 'Orders first edition';
   delete second.path;
-  const apis = await read(overlay);
-  assert.equal(apis['orders/v1'].settings.path, 'example/orders/one');
-  assert.equal(apis['orders/v1'].settings.display_name, 'Orders first edition');
-  assert.equal(apis['orders/v2'].settings.path, 'orders/v2');
+  const result = await read(overlay);
+  const { apis } = result;
+  assert.equal(apis['orders/v1'].apim_definition.path, 'example/orders/one');
+  assert.equal(apis['orders/v1'].apim_definition.display_name, 'Orders first edition');
+  assert.equal(apis['orders/v2'].apim_definition.path, 'orders/v2');
   assert.deepEqual(await read({ ...overlay, apigw_definitions: [
     { name: 'orders', version: 'v1', file_name: 'aws-only-missing-spec', mapping: 'aws/orders/one' },
     { name: 'orders', version: 'v2', file_name: 'aws-only-missing-spec', mapping: 'aws/orders/two' },
-  ] }), apis);
+  ] }), result);
 });
 
 test('Azure catalog requires its own list and rejects old nested Azure settings', async t => {
@@ -142,7 +165,8 @@ test('rejects ambiguity, attempted shared ownership, missing spec, and unsafe pa
   await assert.rejects(read(change(c => { first(c).path = 'Orders/v2/'; })), /Duplicate APIM API path/);
   await assert.rejects(read(change(c => { first(c).api_name = 'retained-old-id'; })), /duplicate APIM API name/);
   await assert.rejects(read(change(c => { first(c).api_management_name = 'platform'; })), /manage the APIM service/);
-  await assert.rejects(read(change(c => { c.azure.apim.product_ids = ['platform']; })), /required_product_ids only/);
+  await assert.rejects(read(change(c => { c.azure.product_ids = ['platform']; })), /required_product_ids only/);
+  await assert.rejects(read(change(c => { c.azure.global_policy_xml = '<policies/>'; })), /manage the APIM service/);
   await assert.rejects(read(change(c => { first(c).file_name = '../orders'; })), /relative spec stem/);
   await assert.rejects(read(change(c => { first(c).file_name = 'missing'; })), /API file not found/);
   await assert.rejects(read(inputs(), 'deploy', {}, { api_files_dir: '../other' }), /checkout-relative/);

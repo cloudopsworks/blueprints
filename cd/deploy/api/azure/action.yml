@@ -160,13 +160,15 @@ runs:
           requireSafe(global.apis?.enabled === true, 'Azure API deployment is not enabled in inputs-global.yaml');
           const name = env.DEPLOY_RELEASE;
           const target = 'apim';
-          const overlay = 'apigw/apis-' + env.DEPLOY_ENVIRONMENT + '.yaml';
-          const inputs = await data.readInputs(exec, application, overlay, provider, operation, false);
-          const apis = await data.readApimCatalog(exec, application, inputs, env, name, operation);
+          const file = 'apigw/apis-' + env.DEPLOY_ENVIRONMENT + '.yaml';
+          const { inputs, overlay } = await data.readEnvironmentInputs(exec, application, file, provider, operation, false);
+          // Unlike legacy singleton inputs, catalog defaults belong to the API file, not the workload.
+          const catalog = await data.readApimCatalog(exec, application, overlay, env, name, operation, inputs.azure?.apim);
           for (const value of [env.AZURE_CLIENT_ID, env.AZURE_SUBSCRIPTION_ID, env.AZURE_TENANT_ID]) {
             requireSafe(uuid.test(value || ''), 'Azure OIDC requires client, subscription and tenant IDs');
           }
           const resolved = data.resolveRelease(env, application, inputs, provider, false, target, operation, name);
+          const resourceGroup = catalog?.azure_configuration.resource_group ?? resolved.resourceGroup;
           const cloudDirectory = await data.within(blueprint, 'terraform/' + provider);
           const directory = await data.within(cloudDirectory, target);
           const scratch = await fs.mkdtemp(path.join(env.RUNNER_TEMP, 'blueprints-native-'));
@@ -177,23 +179,23 @@ runs:
           const release = { name, version: env.DEPLOY_VERSION, image: env.DEPLOY_IMAGE,
             stage: 'release', operation,
             environment: env.DEPLOY_ENVIRONMENT, deployment_name: env.DEPLOY_NAME,
-            repository_id: env.GITHUB_REPOSITORY_ID, cluster_name: resolved.cluster || '', resource_group: resolved.resourceGroup,
+            repository_id: env.GITHUB_REPOSITORY_ID, cluster_name: resolved.cluster || '', resource_group: resourceGroup,
             namespace: resolved.namespace, source_path: source, blueprint_path: blueprint, target, mode: resolved.mode,
             subscription_id: env.AZURE_SUBSCRIPTION_ID || '', tenant_id: env.AZURE_TENANT_ID || '',
-            artifact_path: apis ? '' : await data.resolveArtifact(env, source, scratch, provider, resolved.settings,
+            artifact_path: catalog ? '' : await data.resolveArtifact(env, source, scratch, provider, resolved.settings,
               inputs, global, operation, resolved.mode),
-            ...(apis ? { apis } : {}) };
+            ...catalog };
           const write = (file, payload) => fs.writeFile(path.join(directory, file), JSON.stringify(payload), { mode: 0o600 });
           await Promise.all([
             write('inputs.yaml', inputs), write('inputs-global.yaml', global), write('release.yaml', { release }),
             fs.writeFile(path.join(cloudDirectory, 'state_conf.yaml'), JSON.stringify(state), { mode: 0o600 }),
           ]);
           core.setOutput('operation', operation);
-          core.setOutput('catalog_keys', apis ? JSON.stringify(Object.keys(apis)) : '');
+          core.setOutput('catalog_keys', catalog ? JSON.stringify(Object.keys(catalog.apis)) : '');
           core.setOutput('mode', resolved.mode);
           core.setOutput('target', target);
           core.setOutput('cluster', resolved.clusterId || '');
-          core.setOutput('resource_group', resolved.resourceGroup);
+          core.setOutput('resource_group', resourceGroup);
 
     - name: Authenticate to Azure using federated identity
       uses: azure/login@v2
