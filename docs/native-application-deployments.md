@@ -20,6 +20,24 @@ blue/green deployment or GitOps/Argo CD management. Opt-in previews use AKS
 or DOKS only, with a separate release, namespace and state for each
 same-repository pull request. Their tags cannot replace release tags.
 
+## Module ownership
+
+Each Terragrunt unit pins an independently versioned root module; AKS keeps the dedicated adapter in its existing repository. No umbrella module or shared Helm child sits between Blueprint and the workload. The split changes the module source, not the Terragrunt unit, backend key or release name.
+
+| Unit | Terraform module |
+| --- | --- |
+| Azure Web App | [Web App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-webapp-deploy/tree/4fa16eb27433ab30abe7da0ae697f9c7c39a6f4d) |
+| Azure Functions | [Function App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-function-app-deploy/tree/e556e6f8766316ff80a43ac543aed417d9e14654) |
+| Azure Container Apps | [Container App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-container-app-deploy/tree/2cea73eca98fc1ac7c7eac1e8bce4dd12721bd09) |
+| Azure Storage static site | [Storage static site deploy](https://github.com/cloudopsworks/terraform-module-azurerm-storage-static-site-deploy/tree/81be45fda7362eedf7434869ad59ede31c026468) |
+| Azure APIM (API companion) | [API Management APIs deploy](https://github.com/cloudopsworks/terraform-module-azurerm-api-management-apis-deploy/tree/118f010ec3dff500b6c364e4caed77e012435192) |
+| AKS | [AKS Helm](https://github.com/cloudopsworks/terraform-azure-aks-helm/tree/c791d5c89b77cbcb941d3faf7e4c1ddba6614346/modules/blueprint), `modules/blueprint` |
+| DigitalOcean App Platform | [App Platform deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-app-platform-deploy/tree/464690d954999627405e7291d17e4671acebab37) |
+| DigitalOcean Spaces static site | [Spaces static site deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-spaces-static-site-deploy/tree/1150fa3f979118f34d0a3d45b7d235022f34e6fd) |
+| DOKS | [DOKS Helm deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-doks-helm-deploy/tree/e380d0b997a6f526c067adc7f7275bd6b83ca30a) |
+
+On both Terraform and OpenTofu, populated synthetic plans retained the existing workload addresses. For AKS and DOKS with a managed namespace, the added label resource manages metadata on the existing namespace; neither the namespace nor the Helm release is replaced. The Azure Functions populated comparison covered destroy; normal deployment was exercised with provider mocks. Inspect a nonproduction plan against actual state before adopting any new pin. Keep backend, unit path, namespace and release identity unchanged for the cutover.
+
 ## Configuration and access
 
 - To publish an API alongside an Azure workload, set `apis.enabled: true` and copy
@@ -100,3 +118,13 @@ The module sources use immutable Git commits. Offline checks do not prove
 access to a real cloud account, private network, registry, or GitHub
 Environment. Validate in a protected nonproduction environment before
 promotion.
+
+## AKS and DOKS Helm deployment
+
+Blueprint continues to use the single `inputs-KUBERNETES-ENV.yaml` catalog and the existing cloud-specific deploy/preview jobs. EKS, GKE, AKS and DOKS have independent modules, not a new shared Helm module. AKS and DOKS use Kubernetes `~> 3.5` and Helm `~> 3.1`; the [GKE 3.x evaluation](gke-kubernetes-provider-3-review.md) does not change GKE.
+
+The release can own a namespace, its labels and annotations, chart values, an application ConfigMap, file mounts, and optional namespaced secrets integrations. For existing namespaces set `create_namespace: false`; do not use an app deployment to take ownership of shared metadata. `config_map` and `secret_files` use the same checkout layout as EKS: put enabled files under `.cloudopsworks/values/<environment>/<files_path>/`, or `.cloudopsworks/vars/preview/values/<files_path>/` for previews. Paths are relative to the bundle, not the checkout root. Cloud-specific file settings override individual shared fields: changing a mount point does not change file selection or Secret ownership. Destroy and unlock do not require the files. The image remains digest-pinned; these features do not change release identity or state keys.
+
+Use an existing Secret or configure `<cloud>.kubernetes.secrets.external_secrets` for runtime retrieval; the secret backend, identities and cluster operators are platform prerequisites. On DOKS, the [DigitalOcean Secrets Manager integration](https://docs.digitalocean.com/products/secrets-manager/how-to/doks/) also mounts secrets via CSI. The [example Helm values](examples/doks-secrets-values.yaml) reference a pre-provisioned Secrets Store CSI driver, a namespaced SecretProviderClass and a read-scoped token Secret using the stock chart's existing volume fields. No secret value is passed to Terraform in this mode. Supply equivalently scoped prerequisites before enabling secret access in isolated PR namespaces.
+
+For classic file-backed Secrets without ESO, use literal files or simple `${KEY}` placeholders. Supply their values as a JSON object in the deployment GitHub **Environment** secret `KUBERNETES_SECRET_FILE_VARIABLES`; previews use only `PREVIEW_KUBERNETES_SECRET_FILE_VARIABLES` in the isolated `preview` environment. Do not set these at repository or organization scope or place credentials in application YAML. The action passes the map to the Kubernetes plan only; teardown does not need it. **Both the rendered file bytes and the planning variables can be present in saved plans and state.** Prefer an existing Secret, CSI or ESO when secret values must not enter Terraform. AWS-specific secret discovery and IAM are not shared across providers.

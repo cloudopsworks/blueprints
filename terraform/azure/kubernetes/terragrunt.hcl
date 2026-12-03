@@ -18,7 +18,7 @@ include "root" {
 }
 
 terraform {
-  source = "git::https://github.com/cloudopsworks/terraform-azure-aks-helm.git//modules/blueprint?ref=1dc8b9052ae435a9fa4bd7b5ad4010f85f9d769c"
+  source = "git::https://github.com/cloudopsworks/terraform-azure-aks-helm.git//modules/blueprint?ref=c791d5c89b77cbcb941d3faf7e4c1ddba6614346"
 }
 
 generate "provider" {
@@ -30,14 +30,32 @@ generate "provider" {
 
 inputs = {
   release_name = local.release.name
-  settings = merge(local.settings, {
+  settings = merge({
+    namespace_annotations = try(local.config.namespace_annotations, {})
+    namespace_labels      = try(local.config.namespace_labels, {})
+    }, local.settings, {
+    # A mount override does not change the file selection or transfer ownership of an existing Secret.
+    config_map   = merge(try(local.config.config_map, {}), try(local.settings.config_map, {}))
+    secret_files = merge(try(local.config.secret_files, {}), try(local.settings.secret_files, {}))
+    # A platform override of one secret setting must not drop another guard or filter.
+    secrets = merge({
+      existing_secret_name = try(local.config.azure.existing_secret_name, null)
+      secrets_path_filter  = try(local.config.azure.secrets_path_filter, [])
+      }, try(local.settings.secrets, {}), {
+      external_secrets = merge(
+        try(local.config.azure.external_secrets, {}), try(local.settings.secrets.external_secrets, {})
+      )
+    })
+    values_root      = try(local.release.values_root, null)
     namespace        = local.release.namespace
     create_namespace = local.release.stage == "preview" || try(local.settings.create_namespace, local.config.create_namespace, false)
     cluster_name     = local.release.cluster_name
     chart            = local.release.operation == "deploy" ? local.release.chart : "${get_terragrunt_dir()}/unused-chart"
     chart_repository = try(local.release.chart_repository, null)
     chart_version    = try(local.settings.chart_version, local.config.helm_chart_version, local.config.chart_version, null)
+    # The action already merged files, inline YAML and typed overrides, in order.
     values_files     = local.release.operation == "deploy" ? ["${get_terragrunt_dir()}/helm-values.yaml"] : []
+    values           = []
     values_overrides = {}
   })
   artifact = {

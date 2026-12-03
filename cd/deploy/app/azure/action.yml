@@ -1,6 +1,10 @@
 name: Azure app Terragrunt deployment
 description: Protected provider-native application lifecycle
 inputs:
+  secret_file_variables:
+    description: 'Optional protected JSON map for Kubernetes file templates. Never set in repository YAML.'
+    required: false
+    default: '{}'
   cloud_type:
     description: 'Cloud deployment target'
     required: false
@@ -186,6 +190,7 @@ runs:
             const helm = await data.readHelm(exec, application, inputs, resolved.settings, scratch,
               name, env.DEPLOY_ENVIRONMENT, stage === 'preview');
             release.chart = helm.chart;
+            release.values_root = helm.valuesRoot;
             if (helm.repository) release.chart_repository = helm.repository;
             await write('helm-values.yaml', helm.values);
           }
@@ -281,6 +286,7 @@ runs:
       env:
         RUN: ${{ steps.configure.outputs.directory }}
         TG_TF_PATH: ${{ inputs.iac_engine }}
+        TF_VAR_secret_file_variables: ${{ steps.configure.outputs.target == 'kubernetes' && steps.configure.outputs.operation == 'deploy' && inputs.secret_file_variables || '{}' }}
         TF_IN_AUTOMATION: 'true'
         TF_INPUT: 'false'
         TG_DOWNLOAD_DIR: ${{ steps.configure.outputs.scratch }}/terragrunt-cache

@@ -95,6 +95,40 @@ async function readState(exec, directory, provider, text) {
   return state;
 }
 
+// Stage the same environment/preview file bundles as EKS. Terraform reads only
+// immediate files from each enabled directory; do not follow checkout symlinks.
+async function stageHelmFiles(source, inputs, settings, scratch, environment, preview) {
+  const selections = ['config_map', 'secret_files'].flatMap(key => {
+    const item = { ...inputs[key], ...settings[key] };
+    return item?.enabled === true && !(key === 'secret_files' && item.existing_secret_name)
+      ? [item.files_path ?? ''] : [];
+  });
+  if (!selections.length) return null;
+  requireSafe(safeSlug(environment), 'Invalid Kubernetes bundle environment');
+  const bundle = await within(source, preview ? '.cloudopsworks/vars/preview/values' : '.cloudopsworks/values/' + environment);
+  const root = path.join(scratch, 'kubernetes-values');
+  await fs.mkdir(root, {mode: 0o700});
+  for (const relative of new Set(selections)) {
+    requireSafe(typeof relative === 'string' && (relative === '' ||
+      relative.split('/').every(part => /^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(part))),
+      'Bundle files_path must be relative to the environment values directory');
+    const src = relative ? await within(bundle, relative) : bundle;
+    const dest = path.join(root, relative);
+    await fs.mkdir(dest, {recursive: true, mode: 0o700});
+    const entries = await fs.readdir(src, {withFileTypes: true});
+    let count = 0;
+    for (const entry of entries) {
+      if (entry.isDirectory() || ['.empty', '.placeholder'].includes(entry.name)) continue;
+      requireSafe(entry.isFile() && /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(entry.name),
+        'Expected regular Kubernetes bundle files; hidden files and symlinks are not allowed');
+      await fs.copyFile(await within(src, entry.name), path.join(dest, entry.name));
+      count++;
+    }
+    requireSafe(count > 0, 'An enabled Kubernetes file bundle contains no files');
+  }
+  return root;
+}
+
 async function readHelm(exec, application, inputs, settings, scratch, name, environment, preview) {
   const { source, blueprint, config, global } = application;
   let chart = settings.chart || inputs.helm_chart_name || inputs.helm_chart;
@@ -154,7 +188,8 @@ async function readHelm(exec, application, inputs, settings, scratch, name, envi
       }
     }
   }
-  return { chart: selectedChart, repository: repo?.replace(/\/$/, '') || '', values };
+  const valuesRoot = await stageHelmFiles(source, inputs, settings, scratch, environment, preview);
+  return { chart: selectedChart, repository: repo?.replace(/\/$/, '') || '', values, valuesRoot };
 }
 
 function resolveRelease(env, application, inputs, provider, preview, target, operation, name) {
@@ -224,4 +259,4 @@ async function verifyStaticArtifact(directory, provider, settings = {}) {
 }
 
 module.exports = { requireSafe, uuid, within, normalize, readApplication, releaseOperation, readInputs,
-  readState, resolveRelease, resolveArtifact, readHelm, verifyStaticArtifact };
+  readState, resolveRelease, resolveArtifact, readHelm, stageHelmFiles, verifyStaticArtifact };
