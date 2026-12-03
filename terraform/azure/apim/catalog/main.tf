@@ -58,7 +58,7 @@ variable "apis" {
 
 module "apis" {
   for_each = var.apis
-  source   = "git::https://github.com/cloudopsworks/terraform-module-azurerm-api-management-apis-deploy.git//?ref=d168e1c3756f8c909a90e696b9af4b1f53df268e"
+  source   = "git::https://github.com/cloudopsworks/terraform-module-azurerm-api-management-apis-deploy.git//?ref=v1.0.1"
 
   release_name        = each.value.api_name
   azure_configuration = var.azure_configuration
