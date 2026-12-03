@@ -180,7 +180,7 @@ async function main() {
           if (action === 'deploy') {
             const overlay = path.join(vars,'apigw/apis-dev.yaml');
             await fs.writeFile(overlay,JSON.stringify({azure:{apim:{}}}));
-            await assert.rejects(() => expr(context), /required relative deployment artifact path/);
+            await assert.rejects(() => expr(context), /azure_apim/);
             const api = {openapi_path:'README.yaml', policy_xml:'<policies><inbound><base /></inbound></policies>',
               required_product_ids:['shared-product']};
             for (const setting of [{sku_name:'Developer_1'}, {global_policy_xml:'<policies/>'}, {product_ids:['shared-product']}]) {
@@ -214,6 +214,34 @@ async function main() {
             assert.deepEqual(api.required_product_ids,['shared-product']);
             assert.equal(Object.hasOwn(api,'product_ids'),false);
           }
+          const entries = [
+            {name:'orders',version:'v1',file_name:'orders',policy_xml:'<policies/>'},
+            {name:'status',version:'v2',file_name:'status',path:'health'},
+          ];
+          const inventory = entries.map(({name,version})=>({name,version}));
+          await fs.writeFile(path.join(vars,'apigw/apis-global.yaml'),JSON.stringify({apis:inventory}));
+          await fs.writeFile(path.join(vars,'apigw/apis-dev.yaml'),JSON.stringify({
+            azure:{apim:{resource_group:'deploy-rg',api_management_name:'shared-apim'}},
+            apigw_definitions:[{...inventory[0],file_name:'aws-only',mapping:'aws-orders'}],
+            azure_apim:entries,
+          }));
+          await saveGlobal({...data,api_files_dir:'openapis'});
+          if (action === 'deploy') {
+            const documents = path.join(dir,'source/openapis');
+            await fs.mkdir(documents);
+            for (const {name,version} of entries) {
+              await fs.writeFile(path.join(documents,name+'.json'),JSON.stringify({openapi:'3.0.1',info:{title:name,version},paths:{}}));
+            }
+          }
+          await expr(context);
+          const catalog = (await read('release.yaml')).release;
+          assert.deepEqual(Object.keys(catalog.apis),['orders/v1','status/v2']);
+          assert.deepEqual(JSON.parse(results.catalog_keys),Object.keys(catalog.apis));
+          assert.equal(catalog.apis['orders/v1'].settings.path,'orders/v1');
+          assert.equal(catalog.apis['status/v2'].settings.path,'health');
+          assert.equal(catalog.apis['orders/v1'].artifact.destroy,action!=='deploy');
+          assert.equal(catalog.apis['orders/v1'].artifact.openapi_path,
+            action==='deploy' ? path.join(dir,'source/openapis/orders.json') : undefined);
         }
         if (action === 'deploy' && target === 'static') assert.equal(release.artifact_path,path.join(results.scratch,'build_artifacts'));
         if (action === 'deploy' && ['webapp','function'].includes(target)) {

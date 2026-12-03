@@ -53,24 +53,29 @@ On both Terraform and OpenTofu, populated synthetic plans retained the existing 
 
 - To publish APIs alongside an Azure workload, set `apis.enabled: true` in
   `inputs-global.yaml`; do not set `cloud_type: apim`. Use the same
-  `.cloudopsworks/vars/apigw/apis-global.yaml` list of `apis` (`name` and
-  `version`) and matching `apigw_definitions` entries in
-  `apis-<environment>.yaml` as AWS. Keep all existing AWS settings. Set
+  `.cloudopsworks/vars/apigw/apis-global.yaml` inventory of `name` and
+  `version` pairs for both clouds. Each `apis-<environment>.yaml` can contain
+  two top-level lists: `apigw_definitions` for AWS API Gateway and
+  `azure_apim` for Azure API Management. For each API in the inventory,
+  add a matching entry to the list for the cloud you deploy to. Each provider
+  reads only its own list. Set
   environment-level `azure.apim.api_management_name` to an **existing** APIM
-  service and select its `azure.apim.resource_group`. The per-API
-  `file_name` is a stem under `api_files_dir` (default `apifiles`), from
-  `inputs-global.yaml`; JSON is preferred over YAML. APIM import supports
+  service and select its `azure.apim.resource_group`. Both lists use
+  `file_name` for the spec stem under the shared `api_files_dir` (set in
+  `inputs-global.yaml`, default `apifiles`). The two entries may use the same spec
+  or different specs. JSON is preferred over YAML. APIM import supports
   [OpenAPI 3.0.0–3.0.3, OpenAPI 3.1.0 (import only), and Swagger 2.0 JSON](https://learn.microsoft.com/en-us/azure/api-management/api-management-api-import-restrictions).
-  The APIM route is the per-entry `azure.apim.path` when set, otherwise the
-  shared `mapping` or `name/version`. Routes must be distinct. Add optional
-  overrides such as display name, HTTPS backend, subscription requirement or
-  API-level `policy_xml` under the entry's `azure.apim`. All APIs in the
+  Set `path` directly on an `azure_apim` entry to override its default route
+  (`name/version`); AWS `mapping` has no effect on Azure. Routes must be
+  distinct. Optional `display_name`, `service_url`, `subscription_required`
+  and API-level `policy_xml` are fields on the same entry. All APIs in the
   catalog use one saved plan and one API-specific Terraform state, separate
   from the primary workload. The APIM service, its **global policy**, shared products,
   and product memberships belong in the infrastructure owner's
   `terragrunt-project-template` implementation. Neither application deploy nor
   destroy manages them. If an API requires particular products, list their existing
-  identifiers in `azure.apim.required_product_ids`. Deployment reads them and fails
+  identifiers in that entry's `required_product_ids`, or set
+  `azure.apim.required_product_ids` once as the environment default. Deployment reads them and fails
   if they cannot be found; it does not create them or enroll the API. Leave the list
   empty if there is no such prerequisite. The app identity needs read access to any
   listed products, not permission to write products or the service-wide policy.
@@ -82,7 +87,7 @@ On both Terraform and OpenTofu, populated synthetic plans retained the existing 
   singleton configuration and state addresses; their mere coexistence with AWS
   files does not switch modes. To adopt the catalog for an already deployed API,
   keep the original service, resource group, API route and API name (override
-  the generated name with the selected entry's `azure.apim.api_name` if needed).
+  the generated name with `api_name` on its `azure_apim` entry if needed).
   Back up the existing API backend, then have its owner review the state handoff
   from the root API and policy addresses to their counterparts in
   `module.apis["name/version"]`. Confirm the resulting plan retains the existing

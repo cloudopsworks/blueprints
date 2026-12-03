@@ -145,15 +145,16 @@ async function readApimCatalog(exec, application, inputs, env, release, operatio
   const settings = inputs.azure?.apim;
   const baseFields = ['api_management_name', 'resource_group', 'required_product_ids'];
   const apiFields = ['path', 'display_name', 'revision', 'service_url', 'subscription_required', 'policy_xml', 'content_format'];
-  const definitions = inputs.apigw_definitions;
-  const entriesHaveAzure = Array.isArray(definitions) && definitions.some(entry => entry?.azure?.apim != null);
+  const definitions = inputs.azure_apim;
   const legacy = Boolean(env.DEPLOY_ARTIFACT) || ['openapi_path', ...apiFields].some(key => Object.hasOwn(settings || {}, key));
-  requireSafe(!legacy || !entriesHaveAzure, 'Do not mix legacy root Azure API settings or artifact_path with per-entry Azure API settings');
-  if (legacy || !Object.hasOwn(inputs, 'apigw_definitions')) {
+  if (legacy) {
+    requireSafe(!Object.hasOwn(inputs, 'azure_apim'), 'Do not mix legacy root Azure API settings or artifact_path with the azure_apim list');
     validateApimSettings(settings, [...baseFields, ...apiFields, 'openapi_path'], 'azure.apim');
     return null;
   }
 
+  requireSafe(Array.isArray(definitions) && definitions.length > 0,
+    'Set a non-empty azure_apim list in the API environment overlay; apigw_definitions is for AWS');
   validateApimSettings(settings, baseFields, 'azure.apim');
   const resource_group = settings.resource_group || env.AZURE_RG;
   requireSafe(typeof resource_group === 'string' && /^[A-Za-z0-9_.()-]{1,90}$/.test(resource_group),
@@ -162,8 +163,8 @@ async function readApimCatalog(exec, application, inputs, env, release, operatio
     /^[A-Za-z][A-Za-z0-9-]{0,48}[A-Za-z0-9]$/.test(settings.api_management_name),
     'Set azure.apim.api_management_name to a pre-provisioned service');
   const catalog = await readYaml(exec, await within(config, 'apigw/apis-global.yaml'));
-  requireSafe(Array.isArray(catalog.apis) && catalog.apis.length > 0 && Array.isArray(definitions),
-    'Define apis in apis-global.yaml and matching apigw_definitions in the API environment overlay');
+  requireSafe(Array.isArray(catalog.apis) && catalog.apis.length > 0,
+    'Define apis in apis-global.yaml and matching azure_apim entries in the API environment overlay');
   const keyOf = entry => {
     requireSafe(entry && typeof entry.name === 'string' && typeof entry.version === 'string' &&
       safeSlug(entry.name) && safeSlug(entry.version), 'API names and versions must be lowercase path-safe strings');
@@ -183,21 +184,20 @@ async function readApimCatalog(exec, application, inputs, env, release, operatio
     const key = keyOf(entry);
     const definition = byKey.get(key);
     requireSafe(!Object.hasOwn(apis, key) && definition, 'Missing or duplicate API definition: ' + key);
-    const config = definition.azure?.apim ?? {};
-    validateApimSettings(config, [...apiFields, 'required_product_ids', 'api_name'], 'apigw_definitions[' + key + '].azure.apim');
-    const { api_name = release + '-' + entry.name + '-' + entry.version, ...overrides } = config;
+    const { name, version, file_name, api_name = [release, name, version].join('-'), ...overrides } = definition;
+    validateApimSettings(overrides, [...apiFields, 'required_product_ids'], 'azure_apim[' + key + ']');
     requireSafe(typeof api_name === 'string' && /^[a-z0-9][a-z0-9_.-]{0,79}$/.test(api_name) &&
       !api_name.includes('..') && !apiNames.has(api_name), 'Invalid or duplicate APIM API name: ' + key);
-    const apiPath = overrides.path ?? definition.mapping ?? key;
+    const apiPath = overrides.path ?? key;
     requireSafe(typeof apiPath === 'string' && apiPath.trim() === apiPath && apiPath.length > 0,
-      'Set a distinct APIM API path or shared mapping: ' + key);
+      'Set a distinct APIM API path: ' + key);
     const route = apiPath.replace(/^\/+|\/+$/g, '').toLowerCase();
     requireSafe(route && !apiPaths.has(route), 'Duplicate APIM API path: ' + apiPath);
     apiNames.add(api_name);
     apiPaths.add(route);
     const artifact = { version: env.DEPLOY_VERSION, destroy: operation !== 'deploy' };
     if (directory) {
-      const spec = await readApimArtifact(exec, directory, definition.file_name);
+      const spec = await readApimArtifact(exec, directory, file_name);
       artifact.openapi_path = spec.artifact;
       requireSafe(overrides.content_format == null || overrides.content_format === spec.contentFormat,
         'APIM content_format does not match the spec selected by file_name: ' + key);
