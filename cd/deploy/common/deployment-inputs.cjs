@@ -409,11 +409,6 @@ function resolveRelease(env, application, inputs, provider, preview, target, ope
   const localNative = inputs[provider] || {};
   const settings = ['kubernetes', 'apim'].includes(target)
     ? {...globalNative[target], ...localNative[target]} : localNative[target] ?? {};
-  // Remove when the pinned App Platform module can resolve project_name.
-  // v1.0.0 otherwise ignores the name and can deploy to the account default.
-  if (provider === 'digitalocean' && target === 'appplatform' && operation === 'deploy') {
-    requireSafe(settings.project_name == null, 'App Platform project_name is not supported by the pinned module; use project_id');
-  }
   const mode = target === 'webapp' ? webAppMode(settings) :
     ({kubernetes:'image', containerapp:'image', appplatform:'image', function:'package', apim:'openapi', static:'static'})[target];
   requireSafe(operation !== 'deploy' || mode !== 'image' ||

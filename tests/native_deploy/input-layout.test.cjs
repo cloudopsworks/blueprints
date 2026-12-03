@@ -83,13 +83,18 @@ test('DOKS keeps explicit cluster IDs ahead of name fallbacks on legacy and flat
   }
 });
 
-test('pinned App Platform module cannot silently deploy project_name into the default project', () => {
-  const {resolveRelease} = require('../../cd/deploy/common/deployment-inputs.cjs');
+test('App Platform keeps the selected project for both input layouts and every operation', () => {
   const env = {DEPLOY_IMAGE:'registry.example.com/org/app@sha256:'+'a'.repeat(64)};
-  const resolve = (appplatform, op='deploy') => resolveRelease(env,{global:{}},
-    {digitalocean:{appplatform}},'digitalocean',false,'appplatform',op,'app');
-  assert.throws(() => resolve({project_name:'payments'}), /project_name.*project_id/);
-  assert.doesNotThrow(() => resolve({project_id:'existing-project-id'}));
-  assert.doesNotThrow(() => resolve({}));
-  assert.doesNotThrow(() => resolve({project_name:'payments'},'unlock'));
+  for (const appplatform of [{project_name:'payments'}, {project_id:'11111111-abcd-abcd-abcd-000000000000'}, {}]) {
+    for (const overlay of [{appplatform}, {digitalocean:{appplatform}}]) {
+      const {settings} = workloadInputs('digitalocean','appplatform',{},overlay);
+      for (const operation of ['deploy','destroy','unlock']) {
+        const release = resolveRelease(env,{global:{}},{digitalocean:{appplatform:settings}},
+          'digitalocean',false,'appplatform',operation,'app');
+        assert.deepEqual(release.settings,appplatform);
+      }
+      assert.throws(() => resolveRelease({}, {global:{}}, {digitalocean:{appplatform:settings}},
+        'digitalocean',false,'appplatform','deploy','app'), /A published digest is required/);
+    }
+  }
 });
