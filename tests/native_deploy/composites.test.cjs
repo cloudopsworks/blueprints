@@ -100,6 +100,8 @@ async function main() {
         const saveGlobal = (config) => fs.writeFile(globalFile,JSON.stringify(config));
         await saveGlobal(data);
         const settings = {helm_values_overrides:{'ingress.enabled':false}, azure:{apim:{openapi_path:'ignored-from-app-overlay.yaml'}}};
+        const appPlatform = stage === 'app' && cloud === 'digitalocean' && target === 'appplatform';
+        if (appPlatform) settings.appplatform = {project_name:'payments'};
         if (stage === 'api') {
           await fs.mkdir(path.join(vars,'apigw'));
           await fs.writeFile(path.join(vars,'apigw/apis-dev.yaml'),JSON.stringify({azure:{apim:{openapi_path:'README.yaml'}}}));
@@ -198,6 +200,9 @@ async function main() {
         assert.equal(results.directory, staged);
         const read = async name => JSON.parse(await fs.readFile(path.join(staged,name),'utf8'));
         assert.equal((await read('inputs.yaml')).cloud, cloud);
+        if (appPlatform && action !== 'unlock') {
+          assert.deepEqual((await read('inputs.yaml')).digitalocean.appplatform, {project_name:'payments'});
+        }
         if (stage === 'api') assert.equal((await read('inputs.yaml')).azure.apim.openapi_path,'README.yaml');
         const { release } = await read('release.yaml');
         assert.equal(release.name, stage === 'preview' ? 'sample-pr5' : 'sample');

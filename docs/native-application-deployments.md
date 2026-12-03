@@ -21,8 +21,9 @@ files. On DOKS, remove an inherited `cluster_id` from the file that sets it
 before switching to a different `cluster_name`: an explicit ID takes precedence.
 Maps merge, and lists replace.
 
-This release changes the YAML layout, not the workload module pins. Keep using
-the selectors and secret settings supported by the pinned modules below.
+Blueprint v5.10.116 introduced the flat YAML layout. Name-based selectors
+listed below require the corresponding v1.0.1 module pins; use the legacy ID
+or URL settings if your Blueprint is still on the v1.0.0 pins.
 
 For the Docker and Node templates, set the repository or organization Actions
 variable `AZURE_NATIVE_DEPLOYMENTS=true` to select native Azure jobs. Leave it
@@ -36,7 +37,7 @@ registry path and is selected by its provider configuration.
 | Provider | Workload selectors | Artifact |
 | --- | --- | --- |
 | Azure | `kubernetes` (alias `aks`), `containerapp` | ACR image at a SHA-256 digest |
-| Azure | `webapp` | ACR image or ready ZIP; set `azure.webapp.artifact_mode` |
+| Azure | `webapp` | ACR image or ready ZIP; set `webapp.artifact_mode` |
 | Azure | `function` | Ready ZIP with `host.json` at the root |
 | Azure | `static` | Prebuilt website directory |
 | DigitalOcean | `kubernetes` (alias `doks`), `appplatform` | DOCR image at a SHA-256 digest |
@@ -57,13 +58,13 @@ Each Terragrunt unit pins an independently versioned root module. No umbrella mo
 
 | Unit | Terraform module |
 | --- | --- |
-| Azure Web App | [Web App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-webapp-deploy/tree/v1.0.0) |
-| Azure Functions | [Function App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-function-app-deploy/tree/v1.0.0) |
-| Azure Container Apps | [Container App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-container-app-deploy/tree/v1.0.0) |
-| Azure Storage static site | [Storage static site deploy](https://github.com/cloudopsworks/terraform-module-azurerm-storage-static-site-deploy/tree/v1.0.0) |
+| Azure Web App | [Web App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-webapp-deploy/tree/v1.0.1) |
+| Azure Functions | [Function App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-function-app-deploy/tree/v1.0.1) |
+| Azure Container Apps | [Container App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-container-app-deploy/tree/v1.0.1) |
+| Azure Storage static site | [Storage static site deploy](https://github.com/cloudopsworks/terraform-module-azurerm-storage-static-site-deploy/tree/v1.0.1) |
 | Azure APIM (API companion) | API Management APIs deploy: [catalog module pin](../terraform/azure/apim/catalog/main.tf) · [legacy singleton v1.0.0](https://github.com/cloudopsworks/terraform-module-azurerm-api-management-apis-deploy/tree/v1.0.0) |
-| AKS | [AKS Helm deploy](https://github.com/cloudopsworks/terraform-module-azurerm-aks-helm-deploy/tree/v1.0.0) |
-| DigitalOcean App Platform | [App Platform deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-app-platform-deploy/tree/v1.0.0) |
+| AKS | [AKS Helm deploy](https://github.com/cloudopsworks/terraform-module-azurerm-aks-helm-deploy/tree/v1.0.1) |
+| DigitalOcean App Platform | [App Platform deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-app-platform-deploy/tree/v1.0.1) |
 | DigitalOcean Spaces static site | [Spaces static site deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-spaces-static-site-deploy/tree/v1.0.0) |
 | DOKS | [DOKS Helm deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-doks-helm-deploy/tree/v1.0.0) |
 
@@ -73,16 +74,24 @@ On both Terraform and OpenTofu, populated synthetic plans retained the existing 
 
 ## Configuration and access
 
-- Azure Container Apps requires `container_app_environment_id`; use
-  `identity_id` when attaching a user-assigned identity. Web Apps and Functions
-  require `service_plan_id` and `identity_id`. Azure Storage static sites require
-  both `storage_account_name` and `storage_account_id` for the same account.
-  The current Azure pins do not support name-only references for these IDs.
-- For DigitalOcean App Platform, set `project_id` to the UUID of an existing
-  project, or omit it to use the account's default project. This release rejects
-  `project_name` rather than silently deploying to the default project. Use
-  `bucket` for the name of an existing Spaces bucket and `cluster_name` for
-  the name of an existing DOKS cluster (`cluster_id` is optional).
+- For Azure Container Apps, prefer `container_app_environment_name` and use
+  `identity_name` when attaching a user-assigned identity. For Web Apps and
+  Functions, prefer `service_plan_name` and `identity_name`. To look in a
+  different resource group, set `container_app_environment_resource_group`,
+  `service_plan_resource_group` or `identity_resource_group` as applicable;
+  otherwise lookups use the workload's resource group. Use the corresponding
+  `*_id` instead of each name when needed, not both. For private ACR pulls
+  from Web Apps with a named identity, set `registry_use_managed_identity: true`;
+  the existing `registry_identity_client_id` path is also supported. For Functions
+  using `identity_id`, keep `storage_identity_client_id` configured.
+- For Azure Storage static sites, prefer `storage_account_name` with
+  `resource_group`. Alternatively supply the full `storage_account_id`; if
+  you still supply both the ID and name, they must identify the same account.
+- For DigitalOcean App Platform, prefer `project_name` (a unique existing
+  project name) or use `project_id` (the UUID) instead. Omit both only to use
+  the account's default project. Use `bucket` for the name of an existing
+  Spaces bucket and `cluster_name` for the name of an existing DOKS cluster
+  (`cluster_id` is optional).
 - To publish APIs alongside an Azure workload, set `apis.enabled: true` in
   `inputs-global.yaml`; do not set `cloud_type: apim`. Use the same
   `.cloudopsworks/vars/apigw/apis-global.yaml` inventory of `name` and
@@ -198,7 +207,7 @@ promotion.
 
 ## AKS and DOKS Helm deployment
 
-Blueprint continues to use the single `inputs-KUBERNETES-ENV.yaml` catalog and the existing cloud-specific deploy/preview jobs. EKS, GKE, AKS and DOKS have independent modules, not a new shared Helm module. AKS and DOKS use Kubernetes `~> 3.5` and Helm `~> 3.1`; the [GKE 3.x evaluation](gke-kubernetes-provider-3-review.md) does not change GKE.
+Blueprint continues to use the single `inputs-KUBERNETES-ENV.yaml` catalog and the existing cloud-specific deploy/preview jobs. EKS, GKE, AKS and DOKS have independent modules, not a new shared Helm module. AKS and DOKS use Kubernetes `~> 3.5` and Helm `~> 3.1`; the [GKE 3.x evaluation](gke-kubernetes-provider-3-review.md) does not change the GKE Kubernetes provider constraint.
 
 The release can own a namespace, its labels and annotations, chart values, an application ConfigMap, file mounts, and optional namespaced secrets integrations. For existing namespaces set `create_namespace: false`; do not use an app deployment to take ownership of shared metadata. `config_map` and `secret_files` use the same checkout layout as EKS: put enabled files under `.cloudopsworks/values/<environment>/<files_path>/`, or `.cloudopsworks/vars/preview/values/<files_path>/` for previews. Paths are relative to the bundle, not the checkout root. Cloud-specific file settings override individual shared fields: changing a mount point does not change file selection or Secret ownership. Destroy and unlock do not require the files. The image remains digest-pinned; these features do not change release identity or state keys.
 
@@ -207,18 +216,31 @@ for runtime retrieval on AKS or DOKS. Both support existing ESO stores using
 `store_name` and `store_kind` and explicit mappings under `data`.
 On AKS, to have the app deploy a namespaced
 [Azure Key Vault SecretStore](https://external-secrets.io/latest/provider/azure-key-vault/),
-omit `store_name` and supply `azure_key_vault.vault_url` (for example,
-`https://app-vault.vault.azure.net`) and `azure_key_vault.service_account_name`
-for an existing federated service account. The pinned AKS module requires the
-full vault URL; it does not support `vault_name`. Provision the vault,
-identity, federation, permissions and ESO installation separately. Preview
-stores and identities must only expose preview secrets.
+provide `azure_key_vault.vault_name` for an existing public Azure Key Vault,
+or supply `azure_key_vault.vault_url` instead (for example,
+`https://app-vault.vault.azure.net`). Set `azure_key_vault.service_account_name`
+to an existing federated service account. Providing `azure_key_vault` enables
+creation by default; you can set `create_store: true` explicitly and omit
+`store_name` to use `<release_name>-external-secret-store`. To reuse a store,
+set `store_name` and `store_kind` without `azure_key_vault`. Provision the
+vault, identity, federation, permissions and ESO installation separately.
+Preview stores and identities must only expose preview secrets.
 
-For Google Secret Manager, the pinned GKE module supports only the existing
-discovery flow using `gcp.secrets_path_filter`. That flow reads secret payloads
-during Terraform/OpenTofu planning, even when ESO is enabled, and they can
-enter saved plans and state. Explicit GKE `external_secrets.data` mappings
-that avoid planning-time payload reads are not available with this pin.
+For Google Secret Manager, use `gcp.external_secrets.enabled: true` and
+provide a `data` list. Each entry maps a Kubernetes `secret_key` to the short
+Secret Manager name (`remote_key`), with optional `property` and `version`.
+Use `store_name` to reference an existing store; set `store_kind: ClusterSecretStore`
+only for a cluster-scoped store. To create a namespaced store, set `create_store: true`,
+omit the store name and kind, and reference an existing Workload Identity service
+account as documented by the [GKE module](../terraform/gcp/kubernetes/terragrunt.hcl).
+This option requires the GKE v2.0.4 module pin. The operator reads the values
+at runtime; this explicit mapping does not
+read Secret Manager payloads into Terraform plans or state.
+
+Do not combine explicit mappings with `gcp.secrets_path_filter`. Existing
+discovery configurations keep their previous behavior, including payload reads
+during planning. Switching to explicit mappings does not remove values from
+historical plans or state.
 
 On DOKS, the [DigitalOcean Secrets Manager integration](https://docs.digitalocean.com/products/secrets-manager/how-to/doks/) also mounts secrets via CSI. The [example Helm values](examples/doks-secrets-values.yaml) reference a pre-provisioned Secrets Store CSI driver, a namespaced SecretProviderClass and a read-scoped token Secret using the stock chart's existing volume fields. No secret value is passed to Terraform in this mode. Supply equivalently scoped prerequisites before enabling secret access in isolated PR namespaces.
 
