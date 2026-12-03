@@ -64,6 +64,7 @@ usage: |-
   | BOT_USER                             | Variable | GitHub user for commits                                                                                                                      |   Yes    |
   | BOT_EMAIL                            | Variable | GitHub email for commits                                                                                                                     |   Yes    |
   | BOT_TOKEN_SCOPED                     |  Secret  | GitHub token with repo scope, this Token is a Fine-Grained Token                                                                             |   Yes    |
+  | GITHUB_TOKEN                         |  Secret  | GitHub supplies this token for each job; do not create a secret for it. Grant the job only the permissions it needs.                         |    No    |
   | __AWS__                              |          | - AWS Based Resources                                                                                                                        |          |
   | BUILD_AWS_ACCESS_KEY_ID              |  Secret  | AWS Access Key ID, used for builds (ECR deploy, Repositories)                                                                                |   Yes    |
   | BUILD_AWS_SECRET_ACCESS_KEY          |  Secret  | AWS Secret Access Key                                                                                                                        |   Yes    |
@@ -80,6 +81,7 @@ usage: |-
   | PREVIEW_AWS_STS_ROLE_ARN             | Variable | AWS STS Role ARN, Only needded if all actions are performed throug STS Assume Role                                                           |    No    |
   | PREVIEW_AWS_ACCESS_KEY_ID            |  Secret  | AWS Access Key ID used for preview deployments                                                                                               |   Yes    |
   | PREVIEW_AWS_SECRET_ACCESS_KEY        |  Secret  | AWS Secret Access Key used for preview deployments                                                                                           |   Yes    |
+  | PREVIEW_AWS_EKS_CLUSTER_NAME         | Variable | EKS cluster fallback for Kubernetes previews when not set in the project's preview configuration.                                            |    No    |
   | __Azure__                            |          | - Azure Based Resources                                                                                                                      |          |
   | BUILD_AZURE_SERVICE_ID               |  Secret  | Azure Client ID used for Build                                                                                                               |   Yes    |
   | BUILD_AZURE_SERVICE_SECRET           |  Secret  | Azure Client Secret used for Builds                                                                                                          |   Yes    |
@@ -92,15 +94,46 @@ usage: |-
   | PREVIEW_AZURE_SERVICE_ID             |  Secret  | Azure Client ID used for preview deployments                                                                                                 |   Yes    |
   | PREVIEW_AZURE_SERVICE_SECRET         |  Secret  | Azure Client Secret used for preview deployments                                                                                             |   Yes    |
   | PREVIEW_AZURE_RESOURCE_GROUP         | Variable | Default Azure Resource Group used for preview deployments                                                                                    |   Yes    |
+  | AZURE_NATIVE_DEPLOYMENTS             | Variable | Set to true at repository or organization scope for native Azure. Use OIDC, not the legacy client secrets above.                             |    No    |
+  | AZURE_CLIENT_ID                      | Variable | Federated deployment identity for native Azure. Grant id-token: write only to the trusted deployment job and its caller.                     |   Yes    |
+  | AZURE_TENANT_ID                      | Variable | Microsoft Entra tenant for native Azure deployment or Azure Container Registry publication using OIDC.                                       |   Yes    |
+  | AZURE_SUBSCRIPTION_ID                | Variable | Azure subscription for native deployment or registry publication using OIDC.                                                                 |   Yes    |
+  | AZURE_REGISTRY_CLIENT_ID             | Variable | Separate federated identity for native Azure Container Registry publication; the trusted publishing job needs id-token: write.               |   Yes    |
+  | AZURE_RESOURCE_GROUP                 | Variable | Fallback resource group for native Azure deployments. Preview can fall back to PREVIEW_AZURE_RESOURCE_GROUP.                                 |    No    |
+  | PREVIEW_AZURE_AKS_CLUSTER_NAME       | Variable | AKS cluster fallback for Kubernetes previews when the project does not specify a cluster.                                                    |    No    |
+  | PREVIEW_AZURE_RG                     | Variable | Legacy preview build caller's resource-group default; native AKS preview uses PREVIEW_AZURE_RESOURCE_GROUP instead.                          |    No    |
+  | DEPLOYMENT_AZURE_TENANT_ID           |  Secret  | Tenant ID for legacy Terragrunt infrastructure jobs that set ARM_TENANT_ID. Native OIDC uses the AZURE_TENANT_ID variable instead.           |   Yes    |
+  | __DigitalOcean__                     |          | - See [native deployment setup](docs/native-application-deployments.md) for identity, backend and preview settings.                          |          |
+  | DIGITALOCEAN_TOKEN                   |  Secret  | Provider API token for DigitalOcean deployment and DOKS previews; scope to the selected environment.                                         |   Yes    |
+  | DIGITALOCEAN_REGISTRY_TOKEN          |  Secret  | Use a separate registry token for DigitalOcean Container Registry image publication.                                                         |   Yes    |
+  | DO_STATE_ACCESS_KEY_ID               |  Secret  | Spaces access key for the private Terraform state bucket. Set the spaces region and bucket in DEPLOYMENT_STATE_CONF, not credentials.        |   Yes    |
+  | DO_STATE_SECRET_ACCESS_KEY           |  Secret  | Secret paired with DO_STATE_ACCESS_KEY_ID for state access. Do not reuse static-content credentials.                                         |   Yes    |
+  | SPACES_ACCESS_KEY_ID                 |  Secret  | Content-bucket access key for Spaces static-site deployments only; distinct from the state-bucket key.                                       |   Yes    |
+  | SPACES_SECRET_ACCESS_KEY             |  Secret  | Secret paired with SPACES_ACCESS_KEY_ID for static-site object publication only.                                                             |   Yes    |
+  | PREVIEW_DIGITALOCEAN_DOKS_CLUSTER_NAME | Variable | DOKS cluster fallback for Kubernetes previews when not provided by the project.                                                              |    No    |
   | __Google Cloud__                     |          | - Google Cloud Based Resources                                                                                                               |          |
   | BUILD_GCP_CREDENTIALS                |  Secret  | Google Cloud Platform Credentials JSON for builds (JSON with newlines stripped)                                                              |   Yes    |
   | DEPLOY_GCP_CREDENTIALS               |  Secret  | Google Cloud Platform Credentials JSON for deployments (JSON with newlines stripped)                                                         |   Yes    |
   | PREVIEW_GCP_CREDENTIALS              |  Secret  | Google Cloud Platform Credentials JSON for previews (JSON with newlines stripped)                                                            |   Yes    |
+  | BUILD_GCP_PROJECT                    | Variable | Default Google Cloud project when the build or registry caller forwards this setting.                                                        |    No    |
+  | BUILD_GCP_REGION                     | Variable | Default Google Cloud region when the build or registry caller forwards this setting.                                                         |    No    |
+  | BUILD_GCP_IMPERSONATE_SA             | Variable | Service account to impersonate when the build or registry job is configured for impersonation.                                               |    No    |
+  | DEPLOYMENT_GCP_PROJECT               | Variable | Default Google Cloud deployment project when not supplied by the project configuration.                                                      |    No    |
+  | DEPLOYMENT_GCP_REGION                | Variable | Default Google Cloud deployment region when not supplied by the project configuration.                                                       |    No    |
+  | DEPLOYMENT_GCP_IMPERSONATE_SA        | Variable | Service account to impersonate for deployments using impersonation.                                                                          |    No    |
+  | PREVIEW_GCP_PROJECT                  | Variable | Default Google Cloud project for preview jobs.                                                                                               |    No    |
+  | PREVIEW_GCP_REGION                   | Variable | Default Google Cloud region for preview jobs.                                                                                                |    No    |
+  | PREVIEW_CGP_IMPERSONATE_SA           | Variable | Service account for preview impersonation. The published callers use CGP, not GCP, in this variable name.                                    |    No    |
+  | PREVIEW_GCP_GKE_CLUSTER_NAME         | Variable | GKE cluster fallback for Kubernetes previews when not set by the project.                                                                    |    No    |
   | __Independent of Provider__          |          |                                                                                                                                              |          |
   | PREVIEW_DOCKER_REGISTRY_ADDRESS      | Variable | Docker Registry Address for preview deployments                                                                                              |   Yes    |
   | DOCKER_REGISTRY_ADDRESS              | Variable | Default Docker Registry Address for deployments                                                                                              |   Yes    |
   | DEPLOYMENT_RUNNER_SET                | Variable | Default Runner set for deployment, used to identify the runner set for deployment, can be overriden at pipeline, defaults to `ubuntu-latest` |    No    |
   | PREVIEW_RUNNER_SET                   | Variable | Default Runner set for preview deployments, used to identify the runner set for preview deployments, defaults to `ubuntu-latest`             |    No    |
+  | PREVIEW_CLUSTER_NAME                 | Variable | Shared Kubernetes preview cluster fallback for native AKS or DOKS callers.                                                                   |    No    |
+  | PREVIEW_RANCHER_PROJECT_ID           | Variable | Rancher project for preview jobs using the Rancher integration.                                                                              |    No    |
+  | KUBERNETES_SECRET_FILE_VARIABLES     |  Secret  | Protected deployment Environment secret: JSON map for optional Helm file substitution. Rendered values may enter Terraform state.            |    No    |
+  | PREVIEW_KUBERNETES_SECRET_FILE_VARIABLES |  Secret  | Protected preview Environment secret for optional Helm file substitution; never expose it to untrusted PR builds.                            |    No    |
   | __AI Patching Management__           |          | - Supported by Patchwork                                                                                                                     |          |
   | PATCHWORK_ENABLED                    | Variable | Enable / Disable Patchwork AI Patching features, defaults to `false`                                                                         |    No    |
   | OPENAI_API_KEY                       |  Secret  | OpenAI API KEY or Hosted LLM API Key for the provided URL.                                                                                   |    No    |
@@ -113,6 +146,7 @@ usage: |-
   | JIRA_INTEGRATION_API_USER            | Variable | JIRA API User for JIRA Integration                                                                                                           |    No    |
   | JIRA_INTEGRATION_API_TOKEN           |  Secret  | JIRA API Token for Integration                                                                                                               |    No    |
   | JIRA_INTEGRATION_CLOUD_DOMAIN        | Variable | Atlassian Custom Cloud Domain for the project                                                                                                |    No    |
+  | JIRA_INTEGRATION_CLOUD_ID            | Variable | Atlassian Cloud ID for Jira release automation when both JIRA_INTEGRATION_ENABLED and the project's Jira integration are enabled.            |   Yes    |
   | JIRA_INTEGRATION_DEFAULT_PROJECT_ID  | Variable | JIRA Project ID (numbers) to set as default Project ID                                                                                       |    No    |
   | JIRA_INTEGRATION_DEFAULT_PROJECT_KEY | Variable | JIRA Project Key (string) to set as default Project Key on commit filtering                                                                  |    No    |
   | __HOOP Integration__                 |          |                                                                                                                                              |          |
@@ -124,6 +158,17 @@ usage: |-
   | APPLE_STORE_CONNECT_KEY_BASE64       |  Secret  | Apple Store Connect API key encoded in base64, used for notarization                                                                         |    No    |
   | APPLE_STORE_CONNECT_KEY_ID           |  Secret  | Apple Store Connect API key ID                                                                                                               |    No    |
   | APPLE_STORE_CONNECT_ISSUER_ID        |  Secret  | Apple Store Connect issuer ID                                                                                                                |    No    |
+  | APPLE_SIGN_CERTIFICATE_BASE64        |  Secret  | Base64-encoded P12 for Go/Rust macOS signing; the callers fall back to XCODE_BUILD_CERTIFICATE_BASE64.                                       |    No    |
+  | APPLE_SIGN_CERTIFICATE_PASS          |  Secret  | Passphrase for the Go/Rust signing certificate; the callers fall back to XCODE_BUILD_CERTIFICATE_PASS.                                       |    No    |
+  | APPLE_KEYCHAIN_PASSWORD              |  Secret  | Password for the temporary keychain used by Go/Rust macOS signing jobs.                                                                      |    No    |
+  | XCODE_KEYCHAIN_PASSWORD              |  Secret  | Password for the temporary keychain in signed mobile builds.                                                                                 |    No    |
+  | XCODE_PROVISION_PROFILE_BASE64       |  Secret  | Base64 provisioning profile for mobile jobs using manual Apple signing.                                                                      |    No    |
+  | XCODE_EXPORT_OPTIONS_PLIST           |  Secret  | Export options plist for iOS archive export when supplied by the signed mobile build.                                                        |    No    |
+  | __Release distribution__             |          | - Optional release publishing and signing for Go and Rust.                                                                                   |          |
+  | HOMEBREW_TAP_TOKEN                   |  Secret  | Token with access to the destination tap when publishing a Homebrew release.                                                                 |   Yes    |
+  | CHOCOLATEY_API_KEY                   |  Secret  | API key for Chocolatey when publishing a Windows package.                                                                                    |   Yes    |
+  | GPG_PRIVATE_KEY                      |  Secret  | Private signing key only for release jobs using GPG.                                                                                         |   Yes    |
+  | GPG_PASSPHRASE                       |  Secret  | Passphrase for GPG release signing when required by the private key.                                                                         |    No    |
 
 
 

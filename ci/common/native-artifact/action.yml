@@ -17,6 +17,7 @@ runs:
       id: output
       uses: actions/github-script@v9
       env:
+        ACTION_PATH: ${{ github.action_path }}
         CLOUD: ${{ inputs.cloud }}
         KIND: ${{ inputs.cloud_type }}
         ENVIRONMENT: ${{ inputs.environment }}
@@ -30,21 +31,17 @@ runs:
           const fs = require('node:fs/promises');
           const source = await fs.realpath(path.join(process.env.GITHUB_WORKSPACE, 'source'));
           const dir = path.join(source, '.cloudopsworks/vars');
-          const {stdout} = await exec.getExecOutput('yq', ['eval-all', '-o=json',
-            '. as $file ireduce ({}; . * $file)', path.join(dir, 'inputs-global.yaml'),
-            path.join(dir, 'inputs-' + ENVIRONMENT + '.yaml')], {silent: true});
-          const config = JSON.parse(stdout)[CLOUD.toLowerCase()] || {};
-          if (KIND === 'webapp' && config.webapp?.artifact_mode === 'image') return;
-          const selected = config.artifact_path;
+          const { readWorkloadInputs, verifyStaticArtifact, webAppMode } = require(path.resolve(process.env.ACTION_PATH,
+            '../../../cd/deploy/common/deployment-inputs.cjs'));
+          const {settings, artifact_path:selected} = await readWorkloadInputs(exec, dir, 'inputs-' + ENVIRONMENT + '.yaml', CLOUD.toLowerCase(), KIND);
+          if (KIND === 'webapp' && webAppMode(settings) === 'image') return;
           if (typeof selected !== 'string' || !/^[a-z0-9_-][a-z0-9_.-]*(?:\/[a-z0-9_-][a-z0-9_.-]*)*$/i.test(selected)) {
             throw new Error('Select a repository-relative built ZIP or static directory, not a glob');
           }
           const output = path.join(source, selected);
           if (await fs.realpath(output) !== output) throw new Error('Artifact path cannot contain links');
           if (KIND === 'static') {
-            const { verifyStaticArtifact } = require(path.join(process.env.GITHUB_WORKSPACE,
-              'bp/cd/deploy/common/deployment-inputs.cjs'));
-            await verifyStaticArtifact(output, CLOUD.toLowerCase(), config.static);
+            await verifyStaticArtifact(output, CLOUD.toLowerCase(), settings);
           } else if (!(await fs.stat(output)).isFile() || !output.toLowerCase().endsWith('.zip')) {
             throw new Error('The application build must produce its deployable ZIP');
           }

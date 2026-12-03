@@ -367,6 +367,7 @@ runs:
       if: steps.check_env_file.outputs.result == 'true' && steps.deploy_target.outputs.native_cloud != ''
       uses: actions/github-script@v9
       env:
+        ACTION_PATH: ${{ github.action_path }}
         SOURCE: ${{ inputs.source_path }}
         CLOUD: ${{ steps.deploy_target.outputs.cloud }}
         KIND: ${{ steps.deploy_target.outputs.cloud_type }}
@@ -379,13 +380,11 @@ runs:
             return ['kubernetes', 'containerapp', 'appplatform'].includes(KIND);
           }
           if (!/^[a-z0-9][a-z0-9_.-]*$/i.test(ENVIRONMENT) || ENVIRONMENT.includes('..')) throw new Error('Invalid environment');
-          const dir = require('path').join(SOURCE, '.cloudopsworks/vars');
-          const {stdout} = await exec.getExecOutput('yq', ['eval-all', '-r',
-            '. as $file ireduce ({}; . * $file) | .azure.webapp.artifact_mode // "package"',
-            dir + '/inputs-global.yaml', dir + '/inputs-' + ENVIRONMENT + '.yaml'], {silent: true});
-          const mode = stdout.trim();
-          if (!['package', 'image'].includes(mode)) throw new Error('Invalid Azure Web App artifact_mode');
-          return mode === 'image';
+          const path = require('node:path');
+          const { readWorkloadInputs, webAppMode } = require(path.resolve(process.env.ACTION_PATH, '../../cd/deploy/common/deployment-inputs.cjs'));
+          const config = path.resolve(SOURCE, '.cloudopsworks/vars');
+          const { settings } = await readWorkloadInputs(exec, config, 'inputs-' + ENVIRONMENT + '.yaml', 'azure', KIND);
+          return webAppMode(settings) === 'image';
 
     # Get the blue_green marker from the inputs-<environment>.yaml file
     - name: Get Blue/Green Setting
