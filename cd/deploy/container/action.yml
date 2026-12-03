@@ -54,6 +54,10 @@ inputs:
   azure_subscription_id:
     description: 'Azure subscription ID for federated ACR publication'
     required: false
+  native_publication:
+    description: 'Require federated Azure registry publication rather than the legacy registry login'
+    required: false
+    default: 'false'
   digitalocean_token:
     description: 'DigitalOcean token scoped to registry publication'
     required: false
@@ -87,10 +91,10 @@ outputs:
 runs:
   using: 'composite'
   steps:
-    # Keep legacy registry-only Azure client/secret callers compatible.
+    # Existing Azure callers use GHCR or client/secret unless they opt into a federated registry.
     - name: Validate registry destination
       id: native
-      if: inputs.cloud == 'DIGITALOCEAN' || (inputs.cloud == 'AZURE' && (inputs.azure_tenant_id != '' || inputs.azure_service_secret == ''))
+      if: inputs.cloud == 'DIGITALOCEAN' || (inputs.cloud == 'AZURE' && (inputs.native_publication == 'true' || inputs.azure_tenant_id != '' || inputs.azure_subscription_id != ''))
       uses: actions/github-script@v9
       env:
         DEPLOY_PROVIDER: ${{ inputs.cloud }}
@@ -105,10 +109,11 @@ runs:
           const fs = require('node:fs');
           const path = require('node:path');
           const {
-            DEPLOY_PROVIDER: provider, DEPLOY_ENVIRONMENT: environment, DEPLOY_SOURCE: source,
+            DEPLOY_PROVIDER, DEPLOY_ENVIRONMENT: environment, DEPLOY_SOURCE: source,
             DEFAULT_REGISTRY: fallback, PROJECT_OWNER, PROJECT_KEY, PREVIEW: preview,
             GITHUB_WORKSPACE, RUNNER_TEMP
           } = process.env;
+          const provider = DEPLOY_PROVIDER.toUpperCase();
           const exact = (pattern, value) => typeof value === 'string' && value.match(pattern)?.[0] === value;
           const repoPart = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
           const owner = (PROJECT_OWNER || '').toLowerCase();

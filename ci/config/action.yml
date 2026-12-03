@@ -117,7 +117,7 @@ outputs:
     value: ${{ steps.blue_green.outputs.result }}
   has_preview:
     description: 'The preview enabled flag'
-    value: ${{ steps.has_preview.outputs.result }}
+    value: ${{ steps.deploy_target.outputs.has_preview }}
   observability_enabled:
     description: 'The observability enabled flag'
     value: ${{ steps.observability.outputs.result }}
@@ -184,9 +184,15 @@ runs:
     # Get the cloud entry from .cloudopsworks/vars/inputs-global.yaml as plain text
     - name: Resolve deployment target
       id: deploy_target
-      uses: ./bp/ci/common/deploy-target
+      uses: actions/github-script@v9
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        SOURCE_PATH: ${{ inputs.source_path }}
       with:
-        source_path: ${{ inputs.source_path }}
+        script: |
+          const path = require('node:path');
+          const resolveDeploymentTarget = require(path.resolve(process.env.ACTION_PATH, '../common/deploy-target/resolve.cjs'));
+          await resolveDeploymentTarget({core, exec, sourcePath: process.env.SOURCE_PATH});
 
     # Get the apis enabled from .cloudopsworks/cloudopsworks-ci.yaml as plain text
     - name: Get APIs Enabled
@@ -549,15 +555,6 @@ runs:
         RET=$(yq -I=0 '(.isLibrary or .is_library) and true' .cloudopsworks/vars/inputs-global.yaml)
         echo "result=$RET" >> $GITHUB_OUTPUT
 
-    # Get preview enabled
-    - name: Get pipeline preview enabled
-      id: has_preview
-      shell: bash
-      working-directory: ${{ inputs.source_path }}
-      run: |
-        RET=$(yq e '.preview.enabled and true' .cloudopsworks/vars/inputs-global.yaml)
-        echo "result=$RET" >> $GITHUB_OUTPUT
-
     # Get if deployment is disabled:
     - name: Get deployment disabled for the environment
       id: deployment_disabled
@@ -638,7 +635,7 @@ runs:
         CONFIGURED_DEPLOYMENT_NAME: ${{ steps.workspace.outputs.deploymentName }}
         DISABLED: ${{ steps.deployment_disabled.outputs.result }}
         LIBRARY: ${{ steps.is_library.outputs.result }}
-        PREVIEW_ENABLED: ${{ steps.has_preview.outputs.result }}
+        PREVIEW_ENABLED: ${{ steps.deploy_target.outputs.has_preview }}
         SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
       with:
         script: |

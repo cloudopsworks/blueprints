@@ -197,15 +197,12 @@ runs:
         } >> "${GITHUB_OUTPUT}"
     - name: Resolve deployment target
       id: deploy_target
-      uses: ./bp/ci/common/deploy-target
+      uses: actions/github-script@v9
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        SOURCE_PATH: ${{ inputs.source_path }}
       with:
-        source_path: ${{ inputs.source_path }}
-
-    # Get preview enabled
-    - name: Get pipeline preview enabled
-      id: has_preview
-      shell: bash
-      working-directory: ${{ inputs.source_path }}
-      run: |
-        RET=$(yq e '.preview.enabled and true' .cloudopsworks/vars/inputs-global.yaml)
-        echo "result=$RET" >> $GITHUB_OUTPUT
+        script: |
+          const path = require('node:path');
+          const resolveDeploymentTarget = require(path.resolve(process.env.ACTION_PATH, '../../common/deploy-target/resolve.cjs'));
+          await resolveDeploymentTarget({core, exec, sourcePath: process.env.SOURCE_PATH});

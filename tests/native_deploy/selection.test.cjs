@@ -14,9 +14,19 @@ const guard = new AsyncFunction('core', 'process', source(
   'ci/config/action.yml',
   '.runs.steps[] | select(.name == "Validate native deployment selection") | .with.script',
 ));
-const selector = new AsyncFunction('core', 'exec', 'require', 'process', source(
-  'ci/common/deploy-target/action.yml', '.runs.steps[0].with.script',
-));
+const selectors = [
+  ['ci/common/deploy-target', 'target'], ['ci/config', 'deploy_target'],
+  ['ci/scan/config', 'deploy_target'],
+].map(([dir, id]) => {
+  const file = dir + '/action.yml';
+  const step = `.runs.steps[] | select(.id == "${id}")`;
+  assert.equal(source(file, step + ' | .env.ACTION_PATH').trim(), '${{ github.action_path }}');
+  assert.equal(source(file, step + ' | .env.SOURCE_PATH').trim(), '${{ inputs.source_path }}');
+  return {
+    dir: join(root, dir),
+    script: new AsyncFunction('core', 'exec', 'require', 'process', source(file, step + ' | .with.script')),
+  };
+});
 const blueGreen = new AsyncFunction('exec', 'require', 'process', source(
   'ci/config/action.yml',
   '.runs.steps[] | select(.name == "Reject unsupported native blue/green") | .with.script',
@@ -82,7 +92,7 @@ test('rejects untrusted native preview events or invalid preview flags', async (
   }
 });
 
-async function select(config) {
+async function select(config, adapter = selectors[0]) {
   const directory = mkdtempSync(join(tmpdir(), 'blueprints-selection-'));
   try {
     const vars = join(directory, '.cloudopsworks/vars');
@@ -90,7 +100,7 @@ async function select(config) {
     writeFileSync(join(vars, 'inputs-global.yaml'), JSON.stringify(config));
     const outputs = {};
     const core = {setOutput: (name, value) => { outputs[name] = value; }};
-    await selector(core, yq, require, {env: {SOURCE_PATH: directory}});
+    await adapter.script(core, yq, require, {env: {ACTION_PATH: adapter.dir, SOURCE_PATH: directory}});
     return outputs;
   } finally {
     rmSync(directory, {recursive: true, force: true});
@@ -137,9 +147,33 @@ test('maintains AWS, GCP, Azure and DigitalOcean selector and image behavior', a
     ['aws | gcp | azure | digitalocean', 'webapp | appplatform', 'none', false],
   ]) {
     const expected = {cloud: cloud.includes('|') ? 'NONE' : cloud.toUpperCase(),
-      cloud_type: target, container_enabled: image};
+      cloud_type: target, container_enabled: image, has_preview: false};
     assert.deepEqual(await select({cloud, cloud_type: selected}), expected, `${cloud}:${selected}`);
   }
+});
+
+test('config and scan composites resolve package files without relying on a caller bp checkout', async () => {
+  for (const adapter of selectors) {
+    assert.deepEqual(await select({cloud: 'aws', cloud_type: 'lambda', preview: {enabled: 'true'}}, adapter),
+      {cloud: 'AWS', cloud_type: 'lambda', container_enabled: true, has_preview: true}, adapter.dir);
+    assert.deepEqual(await select({cloud: 'gcp', cloud_type: 'CloudRun'}, adapter),
+      {cloud: 'GCP', cloud_type: 'CloudRun', container_enabled: true, has_preview: false}, adapter.dir);
+  }
+});
+
+test('preserves the legacy case-insensitive config and yq preview decision', async () => {
+  for (const [cloud, kind] of [['aws', 'lambda'], ['gcp', 'appengine']]) {
+    for (const enabled of [undefined, null, false, true, 'true', 'false', 0, '']) {
+      const config = {cloud, cloud_type: kind, preview: {enabled}};
+      const oldPreview = execFileSync('yq', ['.preview.enabled and true', '-'],
+        {input: JSON.stringify(config), encoding: 'utf8'}).trim() === 'true';
+      const result = await select(config);
+      assert.equal(result.container_enabled, oldPreview, JSON.stringify(config));
+      assert.equal(result.has_preview, oldPreview, JSON.stringify(config));
+    }
+  }
+  assert.equal((await select({cloud: 'AWS', cloud_type: 'KuBeRnEtEs', preview: 'none'})).container_enabled, true);
+  assert.equal((await select({cloud: 'GCP', cloud_type: 'GkE', apis: 'none'})).cloud_type, 'kubernetes');
 });
 
 test('preview needs an image independently of the primary native target', async () => {
@@ -149,7 +183,7 @@ test('preview needs an image independently of the primary native target', async 
 
 test('Azure companion APIs do not change the application target', async () => {
   const outputs = await select({cloud: 'azure', cloud_type: 'webapp', apis: {enabled: true}});
-  assert.deepEqual(outputs, {cloud: 'AZURE', cloud_type: 'webapp', container_enabled: true});
+  assert.deepEqual(outputs, {cloud: 'AZURE', cloud_type: 'webapp', container_enabled: true, has_preview: false});
 });
 
 test('rejects the explicitly unsupported provider combinations and features', async () => {
@@ -157,6 +191,7 @@ test('rejects the explicitly unsupported provider combinations and features', as
     [{cloud: 'digitalocean', cloud_type: 'lambda'}, /Functions/],
     [{cloud: 'digitalocean', cloud_type: 'apim'}, /API gateway policies/],
     [{cloud: 'digitalocean', cloud_type: 'static', apis: {enabled: true}}, /API gateway policies/],
+    [{cloud: 'digitalocean', cloud_type: 'static', apis: {enabled: 'true'}}, /API gateway policies/],
     [{cloud: 'digitalocean', cloud_type: 'device-farm'}, /device testing/],
     [{cloud: 'digitalocean', cloud_type: 'firebase-test-lab'}, /device testing/],
     [{cloud: 'digitalocean', flutter: {}}, /device testing/],

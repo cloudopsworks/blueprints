@@ -68,6 +68,21 @@ test('existing composite uses one Crane setup and artifact download', () => {
   assert.equal(document.outputs.image.value, '${{ steps.publish_native.outputs.image }}');
 });
 
+test('Azure registry login is legacy unless it explicitly opts into federation', () => {
+  const condition = steps.find(step => step.id === 'native').if;
+  const native = new Function('inputs', 'return ' + condition);
+  const baseline = {cloud: 'AZURE', native_publication: document.inputs.native_publication.default,
+    azure_tenant_id: '', azure_subscription_id: '', azure_service_secret: '',
+    default_registry_address: 'ghcr.io', token: 'test-github-token'};
+  assert.equal(native(baseline), false, 'existing Azure caller publishing to GHCR with only a GitHub token');
+  assert.equal(native({...baseline, default_registry_address: 'azurereg.azurecr.io', azure_service_secret: 'test-secret'}), false);
+  assert.equal(native({...baseline, native_publication: 'true'}), true, 'missing federation vars must not cause a legacy fallback');
+  assert.equal(native({...baseline, azure_tenant_id: 'test-tenant'}), true, 'existing candidate federation callers still opt in');
+  assert.equal(native({...baseline, azure_subscription_id: 'test-subscription'}), true);
+  assert.equal(native({...baseline, cloud: 'DIGITALOCEAN'}), true);
+  for (const cloud of ['GITHUB', 'AWS', 'GCP']) assert.equal(native({...baseline, cloud}), false);
+});
+
 test('selects Azure owner/name and DigitalOcean registry/owner-name', async t => {
   const azure = workspace(t);
   assert.equal((await invoke('native', azure)).repository, 'azurereg.azurecr.io/workgroup/repo');
