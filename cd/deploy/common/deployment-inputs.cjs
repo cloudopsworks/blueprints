@@ -109,8 +109,71 @@ async function readEnvironmentInputs(exec, application, overlay, provider, opera
   return { inputs, overlay: overlayData };
 }
 
-async function readInputs(...args) {
-  return (await readEnvironmentInputs(...args)).inputs;
+// Normalize each file before overlaying it, so an environment wins even if
+// only one of the files has been migrated. Arrays (including []) replace.
+const isMap = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const mergeMaps = (base, overrides) => ({...base, ...Object.fromEntries(
+  Object.entries(overrides).map(([k, v]) => [k, Object.hasOwn(base, k) && isMap(base[k]) && isMap(v)
+    ? mergeMaps(base[k], v) : v])
+)});
+const nonHelmFields = new Set([
+  'containerapp', 'webapp', 'function', 'static', 'apim', 'appplatform', 'kubernetes', 'artifact_path',
+  // Historically served as provider-level fallbacks; preserve their precedence.
+  'cluster_name', 'cluster_id', 'resource_group', 'external_secrets', 'existing_secret_name', 'secrets_path_filter',
+]);
+
+function workloadLayer(provider, target, doc) {
+  const mapping = (obj, key) => {
+    if (!Object.hasOwn(obj, key)) return {};
+    requireSafe(isMap(obj[key]), key + ' must be a YAML mapping');
+    return obj[key];
+  };
+  const native = doc[provider] == null ? {} : mapping(doc, provider);
+  const legacy = native[target] == null ? {} : mapping(native, target);
+  requireSafe(!(Object.hasOwn(doc, 'artifact_path') && Object.hasOwn(native, 'artifact_path')),
+    'Do not mix artifact_path and ' + provider + '.artifact_path in one file');
+  const artifact = Object.hasOwn(doc, 'artifact_path') ? doc : native;
+  const layer = Object.hasOwn(artifact, 'artifact_path') ? {artifact_path: artifact.artifact_path} : {};
+  requireSafe(!(Object.hasOwn(doc, target) && Object.hasOwn(native, target)),
+    'Do not mix ' + target + ' and ' + provider + '.' + target + ' in one file');
+  return {...layer, settings: Object.hasOwn(doc, target) ? mapping(doc, target) : legacy};
+}
+
+function workloadInputs(provider, target, global, overlay) {
+  return mergeMaps(workloadLayer(provider, target, global), workloadLayer(provider, target, overlay));
+}
+
+async function readWorkloadInputs(exec, config, overlay, provider, target) {
+  const files = await Promise.all(['inputs-global.yaml', overlay].map(async name =>
+    readYaml(exec, await within(config, name))));
+  return workloadInputs(provider, target, ...files);
+}
+
+async function readInputs(exec, application, overlayFile, provider, operation, preview) {
+  const {inputs, overlay} = await readEnvironmentInputs(exec, application, overlayFile, provider, operation, preview);
+  const target = preview ? 'kubernetes' : normalize(application.global.cloud_type);
+  if (target === 'kubernetes') {
+    // Provider-level defaults and the nested Kubernetes block already coexist.
+    // Run the old layout unchanged if either file still uses it: moving flat
+    // defaults onto the nested block here could silently change the cluster,
+    // namespace, chart or SecretStore selected by an existing deployment.
+    if ([application.global, overlay].some(doc => doc[provider]?.kubernetes != null)) return inputs;
+    const native = inputs[provider] ?? {};
+    requireSafe(isMap(native), provider + ' must be a YAML mapping');
+    const settings = Object.fromEntries(Object.entries(native).filter(([key, value]) =>
+      !nonHelmFields.has(key) && !(key === 'secrets' && value == null)));
+    // A top-level namespace already owns the release identity. Allow the
+    // direct provider key as an alternative only when no shared one is set.
+    if (inputs.namespace || application.global.namespace) delete settings.namespace;
+    return {...inputs, [provider]:{...native, kubernetes:settings}};
+  }
+
+  const selected = workloadInputs(provider, target, application.global, overlay);
+  // Keep the generated Terragrunt input contract private and stable. Only the
+  // selected provider is projected; other clouds and APIM use their own paths.
+  const native = {...inputs[provider], [target]:selected.settings};
+  if (Object.hasOwn(selected, 'artifact_path')) native.artifact_path = selected.artifact_path;
+  return {...inputs, [provider]:native};
 }
 
 function validateApimSettings(settings, allowed, label) {
@@ -334,20 +397,33 @@ async function readHelm(exec, application, inputs, settings, scratch, name, envi
   return { chart: selectedChart, repository: repo?.replace(/\/$/, '') || '', values, valuesRoot };
 }
 
+function webAppMode(settings) {
+  const mode = settings.artifact_mode ?? 'package';
+  requireSafe(['package', 'image'].includes(mode), 'Invalid Azure Web App artifact_mode');
+  return mode;
+}
+
 function resolveRelease(env, application, inputs, provider, preview, target, operation, name) {
   const { global } = application;
   const globalNative = global[provider] || {};
   const localNative = inputs[provider] || {};
-  const settings = { ...globalNative[target], ...localNative[target] };
-  const mode = ({kubernetes:'image', containerapp:'image', appplatform:'image', function:'package',
-    apim:'openapi', static:'static', webapp:settings.artifact_mode || 'package'})[target];
-  requireSafe(target !== 'webapp' || ['package', 'image'].includes(mode), 'Unsupported Azure Web App artifact mode');
+  const settings = ['kubernetes', 'apim'].includes(target)
+    ? {...globalNative[target], ...localNative[target]} : localNative[target] ?? {};
+  // Remove when the pinned App Platform module can resolve project_name.
+  // v1.0.0 otherwise ignores the name and can deploy to the account default.
+  if (provider === 'digitalocean' && target === 'appplatform' && operation === 'deploy') {
+    requireSafe(settings.project_name == null, 'App Platform project_name is not supported by the pinned module; use project_id');
+  }
+  const mode = target === 'webapp' ? webAppMode(settings) :
+    ({kubernetes:'image', containerapp:'image', appplatform:'image', function:'package', apim:'openapi', static:'static'})[target];
   requireSafe(operation !== 'deploy' || mode !== 'image' ||
     /^[a-z0-9][a-z0-9.-]+(?::[0-9]+)?\/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$/.test(env.DEPLOY_IMAGE),
     'A published digest is required for an image deployment');
+  const explicitClusterId = settings.cluster_id || localNative.cluster_id || globalNative.cluster_id;
   const cluster = settings.cluster_name || localNative.cluster_name || inputs.cluster_name ||
-    globalNative.cluster_name || global.cluster_name || env.DEPLOY_CLUSTER;
-  const clusterId = settings.cluster_id || localNative.cluster_id || globalNative.cluster_id || cluster;
+    globalNative.cluster_name || global.cluster_name || env.DEPLOY_CLUSTER ||
+    (provider === 'digitalocean' ? explicitClusterId : undefined);
+  const clusterId = explicitClusterId || cluster;
   const group = settings.resource_group || localNative.resource_group || globalNative.resource_group || env.AZURE_RG || '';
   const namespace = preview ? name : settings.namespace || inputs.namespace || global.namespace || '';
   if (target === 'kubernetes') {
@@ -362,10 +438,10 @@ function resolveRelease(env, application, inputs, provider, preview, target, ope
   return { namespace, resourceGroup: group, cluster, clusterId, settings, mode };
 }
 
-async function resolveArtifact(env, source, scratch, provider, settings, inputs, global, operation, mode) {
+async function resolveArtifact(env, source, scratch, provider, settings, inputs, _global, operation, mode) {
   if (operation !== 'deploy' || !['package', 'static', 'openapi'].includes(mode)) return '';
   const artifact = env.DEPLOY_ARTIFACT || (mode === 'openapi' ? settings.openapi_path :
-    (inputs[provider]?.artifact_path || global[provider]?.artifact_path));
+    inputs[provider]?.artifact_path);
   requireSafe(typeof artifact === 'string' && artifact, 'Set the required relative deployment artifact path');
   if (mode === 'openapi') return within(source, artifact);
   requireSafe(/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(artifact) &&
@@ -400,5 +476,5 @@ async function verifyStaticArtifact(directory, provider, settings = {}) {
   requireSafe(required.size === 0, 'Static build is missing required documents: ' + [...required].join(', '));
 }
 
-module.exports = { requireSafe, uuid, within, normalize, readApplication, releaseOperation, requireCurrentPreview, readInputs, readEnvironmentInputs, readApimCatalog,
-  readState, resolveRelease, resolveArtifact, readHelm, stageHelmFiles, verifyStaticArtifact };
+module.exports = { requireSafe, uuid, within, normalize, readApplication, releaseOperation, requireCurrentPreview, readInputs, workloadInputs, readWorkloadInputs, readEnvironmentInputs, readApimCatalog,
+  readState, resolveRelease, resolveArtifact, webAppMode, readHelm, stageHelmFiles, verifyStaticArtifact };

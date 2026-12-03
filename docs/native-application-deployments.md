@@ -3,7 +3,26 @@
 Select one provider and workload in `.cloudopsworks/vars/inputs-global.yaml`.
 Copy the matching `inputs-<TARGET>-ENV.yaml` catalog into
 `inputs-<environment>.yaml`. Kubernetes shares a catalog with AWS and GCP;
-other new workloads use provider-specific inputs.
+other new workloads use provider-specific inputs. In those files put workload
+settings under a single key (for example, `containerapp:` or `appplatform:`)
+and put `artifact_path` at the root when needed. In Kubernetes release and
+preview inputs, put platform settings directly under `azure:` or
+`digitalocean:`. Environment values override global defaults for
+single-target workloads even if only one file uses the flat layout. Do not
+specify both forms of a single-target workload or artifact path in the same
+file.
+
+For Kubernetes, a non-null `<cloud>.kubernetes` mapping in either the global
+or environment file keeps both files on the legacy layout. Existing
+provider-level fallbacks still work as before, but do not mix new flat
+settings with a legacy nested block. To use the flat layout, move the nested
+settings directly under `<cloud>` and remove the nested block from both
+files. On DOKS, remove an inherited `cluster_id` from the file that sets it
+before switching to a different `cluster_name`: an explicit ID takes precedence.
+Maps merge, and lists replace.
+
+This release changes the YAML layout, not the workload module pins. Keep using
+the selectors and secret settings supported by the pinned modules below.
 
 For the Docker and Node templates, set the repository or organization Actions
 variable `AZURE_NATIVE_DEPLOYMENTS=true` to select native Azure jobs. Leave it
@@ -22,6 +41,9 @@ registry path and is selected by its provider configuration.
 | Azure | `static` | Prebuilt website directory |
 | DigitalOcean | `kubernetes` (alias `doks`), `appplatform` | DOCR image at a SHA-256 digest |
 | DigitalOcean | `static` | Prebuilt website directory for Spaces |
+
+With the flat layout, set the same Web App artifact mode under
+`webapp.artifact_mode` instead of `azure.webapp.artifact_mode`.
 
 DigitalOcean Functions, API gateway policies and device testing are
 unsupported and explicitly rejected. The new targets do not implement
@@ -51,6 +73,16 @@ On both Terraform and OpenTofu, populated synthetic plans retained the existing 
 
 ## Configuration and access
 
+- Azure Container Apps requires `container_app_environment_id`; use
+  `identity_id` when attaching a user-assigned identity. Web Apps and Functions
+  require `service_plan_id` and `identity_id`. Azure Storage static sites require
+  both `storage_account_name` and `storage_account_id` for the same account.
+  The current Azure pins do not support name-only references for these IDs.
+- For DigitalOcean App Platform, set `project_id` to the UUID of an existing
+  project, or omit it to use the account's default project. This release rejects
+  `project_name` rather than silently deploying to the default project. Use
+  `bucket` for the name of an existing Spaces bucket and `cluster_name` for
+  the name of an existing DOKS cluster (`cluster_id` is optional).
 - To publish APIs alongside an Azure workload, set `apis.enabled: true` in
   `inputs-global.yaml`; do not set `cloud_type: apim`. Use the same
   `.cloudopsworks/vars/apigw/apis-global.yaml` inventory of `name` and
@@ -104,7 +136,7 @@ On both Terraform and OpenTofu, populated synthetic plans retained the existing 
   refuses to delete or replace existing APIs. Retire a single API through a
   separately reviewed IaC operation before removing its entry. Restore the full
   catalog for an explicitly authorized application-level destroy.
-- Set a relative `azure.artifact_path` or `digitalocean.artifact_path` for
+- Set a checkout-relative, top-level `artifact_path` for
   package/static targets. The existing code-build job uploads exactly that
   output. Azure static builds must include the configured
   `index_document` (default `index.html`) and `error_404_document` if set.
@@ -159,7 +191,7 @@ sensitive plan, and cleans its temporary files. Destroy also uses a saved
 plan and does not download a release artifact. Unlock requires manual dispatch
 for one state and an exact lock ID, after confirming the previous job stopped.
 
-The module sources use immutable Git commits. Offline checks do not prove
+The Terragrunt units use pinned module versions. Offline checks do not prove
 access to a real cloud account, private network, registry, or GitHub
 Environment. Validate in a protected nonproduction environment before
 promotion.
@@ -170,6 +202,24 @@ Blueprint continues to use the single `inputs-KUBERNETES-ENV.yaml` catalog and t
 
 The release can own a namespace, its labels and annotations, chart values, an application ConfigMap, file mounts, and optional namespaced secrets integrations. For existing namespaces set `create_namespace: false`; do not use an app deployment to take ownership of shared metadata. `config_map` and `secret_files` use the same checkout layout as EKS: put enabled files under `.cloudopsworks/values/<environment>/<files_path>/`, or `.cloudopsworks/vars/preview/values/<files_path>/` for previews. Paths are relative to the bundle, not the checkout root. Cloud-specific file settings override individual shared fields: changing a mount point does not change file selection or Secret ownership. Destroy and unlock do not require the files. The image remains digest-pinned; these features do not change release identity or state keys.
 
-Use an existing Secret or configure `<cloud>.kubernetes.secrets.external_secrets` for runtime retrieval; the secret backend, identities and cluster operators are platform prerequisites. On DOKS, the [DigitalOcean Secrets Manager integration](https://docs.digitalocean.com/products/secrets-manager/how-to/doks/) also mounts secrets via CSI. The [example Helm values](examples/doks-secrets-values.yaml) reference a pre-provisioned Secrets Store CSI driver, a namespaced SecretProviderClass and a read-scoped token Secret using the stock chart's existing volume fields. No secret value is passed to Terraform in this mode. Supply equivalently scoped prerequisites before enabling secret access in isolated PR namespaces.
+Use an existing Kubernetes Secret, or configure `<cloud>.external_secrets`
+for runtime retrieval on AKS or DOKS. Both support existing ESO stores using
+`store_name` and `store_kind` and explicit mappings under `data`.
+On AKS, to have the app deploy a namespaced
+[Azure Key Vault SecretStore](https://external-secrets.io/latest/provider/azure-key-vault/),
+omit `store_name` and supply `azure_key_vault.vault_url` (for example,
+`https://app-vault.vault.azure.net`) and `azure_key_vault.service_account_name`
+for an existing federated service account. The pinned AKS module requires the
+full vault URL; it does not support `vault_name`. Provision the vault,
+identity, federation, permissions and ESO installation separately. Preview
+stores and identities must only expose preview secrets.
+
+For Google Secret Manager, the pinned GKE module supports only the existing
+discovery flow using `gcp.secrets_path_filter`. That flow reads secret payloads
+during Terraform/OpenTofu planning, even when ESO is enabled, and they can
+enter saved plans and state. Explicit GKE `external_secrets.data` mappings
+that avoid planning-time payload reads are not available with this pin.
+
+On DOKS, the [DigitalOcean Secrets Manager integration](https://docs.digitalocean.com/products/secrets-manager/how-to/doks/) also mounts secrets via CSI. The [example Helm values](examples/doks-secrets-values.yaml) reference a pre-provisioned Secrets Store CSI driver, a namespaced SecretProviderClass and a read-scoped token Secret using the stock chart's existing volume fields. No secret value is passed to Terraform in this mode. Supply equivalently scoped prerequisites before enabling secret access in isolated PR namespaces.
 
 For classic file-backed Secrets without ESO, use literal files or simple `${KEY}` placeholders. Supply their values as a JSON object in the deployment GitHub **Environment** secret `KUBERNETES_SECRET_FILE_VARIABLES`; previews use only `PREVIEW_KUBERNETES_SECRET_FILE_VARIABLES` in the isolated `preview` environment. Do not set these at repository or organization scope or place credentials in application YAML. The action passes the map to the Kubernetes plan only; teardown does not need it. **Both the rendered file bytes and the planning variables can be present in saved plans and state.** Prefer an existing Secret, CSI or ESO when secret values must not enter Terraform. AWS-specific secret discovery and IAM are not shared across providers.
