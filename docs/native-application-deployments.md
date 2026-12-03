@@ -5,6 +5,15 @@ Copy the matching `inputs-<TARGET>-ENV.yaml` catalog into
 `inputs-<environment>.yaml`. Kubernetes shares a catalog with AWS and GCP;
 other new workloads use provider-specific inputs.
 
+For the Docker and Node templates, set the repository or organization Actions
+variable `AZURE_NATIVE_DEPLOYMENTS=true` to select native Azure jobs. Leave it
+unset for an existing Azure registry-only pipeline. Custom config and scan
+callers can pass `azure_native_deployments: 'true'`; a protected config call
+that explicitly expects Azure also opts in. The registry action accepts
+`native_publication: 'true'` for ACR federation. Do not set these inputs for
+legacy GHCR or client-secret registry publishing. DigitalOcean has no legacy
+registry path and is selected by its provider configuration.
+
 | Provider | Workload selectors | Artifact |
 | --- | --- | --- |
 | Azure | `kubernetes` (alias `aks`), `containerapp` | ACR image at a SHA-256 digest |

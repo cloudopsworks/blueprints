@@ -92,7 +92,7 @@ test('rejects untrusted native preview events or invalid preview flags', async (
   }
 });
 
-async function select(config, adapter = selectors[0]) {
+async function select(config, adapter = selectors[0], nativeAzure = false) {
   const directory = mkdtempSync(join(tmpdir(), 'blueprints-selection-'));
   try {
     const vars = join(directory, '.cloudopsworks/vars');
@@ -100,7 +100,7 @@ async function select(config, adapter = selectors[0]) {
     writeFileSync(join(vars, 'inputs-global.yaml'), JSON.stringify(config));
     const outputs = {};
     const core = {setOutput: (name, value) => { outputs[name] = value; }};
-    await adapter.script(core, yq, require, {env: {ACTION_PATH: adapter.dir, SOURCE_PATH: directory}});
+    await adapter.script(core, yq, require, {env: {ACTION_PATH: adapter.dir, SOURCE_PATH: directory, NATIVE_AZURE: String(nativeAzure)}});
     return outputs;
   } finally {
     rmSync(directory, {recursive: true, force: true});
@@ -131,9 +131,9 @@ test('maintains AWS, GCP, Azure and DigitalOcean selector and image behavior', a
   for (const [cloud, selected, target, image] of [
     ['aws', 'lambda', 'lambda', false],
     ['aws', 'beanstalk', 'beanstalk', false],
-    ['aws', 'eks', 'kubernetes', true],
+    ['aws', 'eks', 'eks', false],
     ['aws', 'device-farm', 'device-farm', false],
-    ['gcp', 'gke', 'kubernetes', true],
+    ['gcp', 'gke', 'gke', false],
     ['gcp', 'cloudrun', 'cloudrun', true],
     ['gcp', 'appengine', 'appengine', false],
     ['gcp', 'firebase-test-lab', 'firebase-test-lab', false],
@@ -154,10 +154,11 @@ test('maintains AWS, GCP, Azure and DigitalOcean selector and image behavior', a
 
 test('config and scan composites resolve package files without relying on a caller bp checkout', async () => {
   for (const adapter of selectors) {
+    const internal = adapter === selectors[1] ? {native_cloud: ''} : {};
     assert.deepEqual(await select({cloud: 'aws', cloud_type: 'lambda', preview: {enabled: 'true'}}, adapter),
-      {cloud: 'AWS', cloud_type: 'lambda', container_enabled: true, has_preview: true}, adapter.dir);
+      {...internal, cloud: 'AWS', cloud_type: 'lambda', container_enabled: true, has_preview: true}, adapter.dir);
     assert.deepEqual(await select({cloud: 'gcp', cloud_type: 'CloudRun'}, adapter),
-      {cloud: 'GCP', cloud_type: 'CloudRun', container_enabled: true, has_preview: false}, adapter.dir);
+      {...internal, cloud: 'GCP', cloud_type: 'CloudRun', container_enabled: true, has_preview: false}, adapter.dir);
   }
 });
 
@@ -173,7 +174,21 @@ test('preserves the legacy case-insensitive config and yq preview decision', asy
     }
   }
   assert.equal((await select({cloud: 'AWS', cloud_type: 'KuBeRnEtEs', preview: 'none'})).container_enabled, true);
-  assert.equal((await select({cloud: 'GCP', cloud_type: 'GkE', apis: 'none'})).cloud_type, 'kubernetes');
+  assert.equal((await select({cloud: 'GCP', cloud_type: 'GkE', apis: 'none'})).cloud_type, 'GkE');
+});
+
+test('Azure config and scan stay registry-compatible until native deployment is selected', async () => {
+  for (const adapter of selectors.slice(1)) {
+    const legacy = {cloud: 'azure', cloud_type: 'private-registry', blue_green: {enabled: true}};
+    const result = await select(legacy, adapter);
+    assert.equal(result.cloud_type, 'private-registry');
+    assert.equal(result.container_enabled, false);
+    if (adapter === selectors[1]) assert.equal(result.native_cloud, '');
+    await assert.rejects(select(legacy, adapter, true), /blue\/green/);
+    const native = await select({cloud: 'azure', cloud_type: 'aks'}, adapter, true);
+    assert.equal(native.cloud_type, 'kubernetes');
+    if (adapter === selectors[1]) assert.equal(native.native_cloud, 'AZURE');
+  }
 });
 
 test('preview needs an image independently of the primary native target', async () => {

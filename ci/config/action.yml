@@ -10,6 +10,10 @@ name: Get Configuration Values
 author: cloudopsworks
 description: Get configuration values for the workflow from the source vars
 inputs:
+  azure_native_deployments:
+    description: Enable native Azure deployment settings instead of legacy registry-only behavior
+    required: false
+    default: 'false'
   source_path:
     description: 'The path to the source code'
     required: false
@@ -186,13 +190,15 @@ runs:
       id: deploy_target
       uses: actions/github-script@v9
       env:
+        NATIVE_AZURE: ${{ inputs.azure_native_deployments == 'true' || inputs.expected_cloud == 'AZURE' }}
         ACTION_PATH: ${{ github.action_path }}
         SOURCE_PATH: ${{ inputs.source_path }}
       with:
         script: |
           const path = require('node:path');
           const resolveDeploymentTarget = require(path.resolve(process.env.ACTION_PATH, '../common/deploy-target/resolve.cjs'));
-          await resolveDeploymentTarget({core, exec, sourcePath: process.env.SOURCE_PATH});
+          const nativeCloud = await resolveDeploymentTarget({core, exec, sourcePath: process.env.SOURCE_PATH, nativeAzure: process.env.NATIVE_AZURE === 'true'});
+          core.setOutput('native_cloud', nativeCloud || '');
 
     # Get the apis enabled from .cloudopsworks/cloudopsworks-ci.yaml as plain text
     - name: Get APIs Enabled
@@ -220,7 +226,7 @@ runs:
       uses: actions/github-script@v9
       env:
         STEPS_DEPLOY_CONF_RESULT: ${{ steps.deploy_conf.outputs.result }}
-        TARGET_CLOUD: ${{ steps.deploy_target.outputs.cloud }}
+        TARGET_CLOUD: ${{ steps.deploy_target.outputs.native_cloud }}
         GITHUB_HEAD_REF: ${{ github.head_ref }}
         GITHUB_BASE_REF: ${{ github.base_ref }}
         GITHUB_REF_NAME: ${{ github.ref_name }}
@@ -358,7 +364,7 @@ runs:
 
     - name: Resolve registry requirement for the selected deployment
       id: release_image
-      if: steps.check_env_file.outputs.result == 'true' && (steps.deploy_target.outputs.cloud == 'AZURE' || steps.deploy_target.outputs.cloud == 'DIGITALOCEAN')
+      if: steps.check_env_file.outputs.result == 'true' && steps.deploy_target.outputs.native_cloud != ''
       uses: actions/github-script@v9
       env:
         SOURCE: ${{ inputs.source_path }}
@@ -385,7 +391,7 @@ runs:
     - name: Get Blue/Green Setting
       id: blue_green
       shell: bash
-      if: steps.check_env_file.outputs.result == 'true' && steps.deploy_target.outputs.cloud != 'AZURE' && steps.deploy_target.outputs.cloud != 'DIGITALOCEAN'
+      if: steps.check_env_file.outputs.result == 'true' && steps.deploy_target.outputs.native_cloud == ''
       working-directory: ${{ inputs.source_path }}
       env:
         STEPS_WORKSPACE_WORKSPACE: ${{ steps.workspace.outputs.workspace }}
@@ -394,7 +400,7 @@ runs:
         echo "result=$RET" >> $GITHUB_OUTPUT
 
     - name: Reject unsupported native blue/green
-      if: steps.check_env_file.outputs.result == 'true' && (steps.deploy_target.outputs.cloud == 'AZURE' || steps.deploy_target.outputs.cloud == 'DIGITALOCEAN')
+      if: steps.check_env_file.outputs.result == 'true' && steps.deploy_target.outputs.native_cloud != ''
       uses: actions/github-script@v9
       env:
         SOURCE: ${{ inputs.source_path }}

@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 
-module.exports = async function resolveDeploymentTarget({core, exec, sourcePath}) {
+module.exports = async function resolveDeploymentTarget({core, exec, sourcePath, nativeAzure = true}) {
   const file = path.resolve(sourcePath, '.cloudopsworks/vars/inputs-global.yaml');
   const {stdout} = await exec.getExecOutput('yq', ['-o=json', '.', file], {silent: true});
   const config = JSON.parse(stdout);
@@ -31,8 +31,10 @@ module.exports = async function resolveDeploymentTarget({core, exec, sourcePath}
     return;
   }
 
-  if (provider !== 'AZURE' && provider !== 'DIGITALOCEAN') {
-    const target = ['eks', 'gke', 'aks', 'k8s'].includes(selected) ? 'kubernetes' : kind;
+  if (provider !== 'DIGITALOCEAN' && !(provider === 'AZURE' && nativeAzure)) {
+    // v5.10's Bash step quoted this expression: individual aliases pass through.
+    // Keep existing job outputs and image publication decisions on this patch line.
+    const target = kind.includes('gke|kubernetes|k8s|eks|aks') ? 'kubernetes' : kind;
     output(provider, target, target.toLowerCase() === 'kubernetes' ||
       (provider === 'GCP' && selected === 'cloudrun') || previewEnabled);
     return;
@@ -80,10 +82,11 @@ module.exports = async function resolveDeploymentTarget({core, exec, sourcePath}
   }
   if (noTarget) {
     output(provider, 'none', false);
-    return;
+    return provider;
   }
   const targets = provider === 'AZURE' ? azure : digitalocean;
   if (!Object.hasOwn(targets, selected)) throw new Error(`Unsupported ${provider} deployment target ${selected}`);
   const target = targets[selected];
   output(provider, target, ['kubernetes', 'containerapp', 'appplatform', 'webapp'].includes(target) || previewEnabled);
+  return provider;
 };

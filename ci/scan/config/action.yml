@@ -10,6 +10,10 @@ name: Code Scan Configuration
 author: cloudopsworks
 description: Code Scan Configuration
 inputs:
+  azure_native_deployments:
+    description: Enable native Azure deployment settings instead of legacy registry-only behavior
+    required: false
+    default: 'false'
   source_path:
     description: 'The path to the source code'
     required: false
@@ -199,10 +203,11 @@ runs:
       id: deploy_target
       uses: actions/github-script@v9
       env:
+        NATIVE_AZURE: ${{ inputs.azure_native_deployments == 'true' }}
         ACTION_PATH: ${{ github.action_path }}
         SOURCE_PATH: ${{ inputs.source_path }}
       with:
         script: |
           const path = require('node:path');
           const resolveDeploymentTarget = require(path.resolve(process.env.ACTION_PATH, '../../common/deploy-target/resolve.cjs'));
-          await resolveDeploymentTarget({core, exec, sourcePath: process.env.SOURCE_PATH});
+          await resolveDeploymentTarget({core, exec, sourcePath: process.env.SOURCE_PATH, nativeAzure: process.env.NATIVE_AZURE === 'true'});
