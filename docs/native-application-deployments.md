@@ -22,7 +22,7 @@ same-repository pull request. Their tags cannot replace release tags.
 
 ## Module ownership
 
-Each Terragrunt unit pins an independently versioned root module; AKS keeps the dedicated adapter in its existing repository. No umbrella module or shared Helm child sits between Blueprint and the workload. The split changes the module source, not the Terragrunt unit, backend key or release name.
+Each Terragrunt unit pins an independently versioned root module. No umbrella module or shared Helm child sits between Blueprint and the workload. The split changes the module source, not the Terragrunt unit, backend key or release name.
 
 | Unit | Terraform module |
 | --- | --- |
@@ -31,10 +31,12 @@ Each Terragrunt unit pins an independently versioned root module; AKS keeps the 
 | Azure Container Apps | [Container App deploy](https://github.com/cloudopsworks/terraform-module-azurerm-container-app-deploy/tree/2cea73eca98fc1ac7c7eac1e8bce4dd12721bd09) |
 | Azure Storage static site | [Storage static site deploy](https://github.com/cloudopsworks/terraform-module-azurerm-storage-static-site-deploy/tree/81be45fda7362eedf7434869ad59ede31c026468) |
 | Azure APIM (API companion) | [API Management APIs deploy](https://github.com/cloudopsworks/terraform-module-azurerm-api-management-apis-deploy/tree/118f010ec3dff500b6c364e4caed77e012435192) |
-| AKS | [AKS Helm](https://github.com/cloudopsworks/terraform-azure-aks-helm/tree/c791d5c89b77cbcb941d3faf7e4c1ddba6614346/modules/blueprint), `modules/blueprint` |
+| AKS | [AKS Helm deploy](https://github.com/cloudopsworks/terraform-module-azurerm-aks-helm-deploy/tree/7199c0b9bc2e1c602821c126e250f3b2cbd98642) |
 | DigitalOcean App Platform | [App Platform deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-app-platform-deploy/tree/464690d954999627405e7291d17e4671acebab37) |
 | DigitalOcean Spaces static site | [Spaces static site deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-spaces-static-site-deploy/tree/1150fa3f979118f34d0a3d45b7d235022f34e6fd) |
 | DOKS | [DOKS Helm deploy](https://github.com/cloudopsworks/terraform-module-digitalocean-doks-helm-deploy/tree/e380d0b997a6f526c067adc7f7275bd6b83ca30a) |
+
+The AKS root contains the same implementation and resource addresses as the previously pinned `terraform-azure-aks-helm//modules/blueprint`. For that **Blueprint submodule only**, use the new source in the same Terragrunt unit; no import or state move is needed. The old repository’s published releases and its different legacy root module are unchanged. Do not repoint a consumer of the legacy root as part of this migration.
 
 On both Terraform and OpenTofu, populated synthetic plans retained the existing workload addresses. For AKS and DOKS with a managed namespace, the added label resource manages metadata on the existing namespace; neither the namespace nor the Helm release is replaced. The Azure Functions populated comparison covered destroy; normal deployment was exercised with provider mocks. Inspect a nonproduction plan against actual state before adopting any new pin. Keep backend, unit path, namespace and release identity unchanged for the cutover.
 

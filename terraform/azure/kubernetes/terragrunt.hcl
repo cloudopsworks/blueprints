@@ -18,7 +18,7 @@ include "root" {
 }
 
 terraform {
-  source = "git::https://github.com/cloudopsworks/terraform-azure-aks-helm.git//modules/blueprint?ref=c791d5c89b77cbcb941d3faf7e4c1ddba6614346"
+  source = "git::https://github.com/cloudopsworks/terraform-module-azurerm-aks-helm-deploy.git//?ref=7199c0b9bc2e1c602821c126e250f3b2cbd98642"
 }
 
 generate "provider" {
