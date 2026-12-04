@@ -1,3 +1,14 @@
+<!--
+##
+# (c) 2021-2026
+#     Cloud Ops Works LLC - https://cloudops.works/
+#     Find us on:
+#       GitHub: https://github.com/cloudopsworks
+#       WebSite: https://cloudops.works
+#     Distributed Under Apache v2.0 License
+#
+-->
+
 # Azure and DigitalOcean application deployments
 
 Select one provider and workload in `.cloudopsworks/vars/inputs-global.yaml`.
@@ -188,6 +199,24 @@ On both Terraform and OpenTofu, populated synthetic plans retained the existing 
   `DO_STATE_SECRET_ACCESS_KEY`. There is no local-state fallback. Keep the
   backend and cluster constant for a release, or arrange an explicit
   migration before changing them.
+
+### GCP credentials in a shared workflow
+
+For GCP release jobs, set the service-account JSON in the caller's GitHub
+Actions secret `DEPLOY_GCP_CREDENTIALS`. When calling the GCP deploy action
+directly, pass that secret to the action's `gcp_credentials` input:
+
+```yaml
+with:
+  gcp_credentials: ${{ secrets.DEPLOY_GCP_CREDENTIALS }}
+```
+
+The action sets `GOOGLE_CREDENTIALS` for Terragrunt from that input.
+`GOOGLE_CREDENTIALS` is a runtime environment variable, not a GitHub secret
+name. Set `BUILD_GCP_CREDENTIALS` for GCP builds and
+`PREVIEW_GCP_CREDENTIALS` for GCP preview deployments and teardown; do not
+substitute release credentials for either. These GCP credentials are not
+used for native Azure or DigitalOcean deployments.
 
 ## Operations
 
