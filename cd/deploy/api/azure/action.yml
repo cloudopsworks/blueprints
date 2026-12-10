@@ -79,7 +79,7 @@ inputs:
   terraform_version:
     description: 'Terraform version when the terraform engine is selected'
     required: false
-    default: '1.11.4'
+    default: '1.12.12'
   azure_service_id:
     description: 'Azure federated identity client ID'
     required: false
