@@ -31,3 +31,6 @@ generate "backend" {
   disable_signature = true
   contents          = jsonencode({ terraform = { backend = { azurerm = local.backend } } })
 }
+
+terraform_version_constraint  = ">= 1.11 , <= 1.13"
+terragrunt_version_constraint = ">= 1.1"

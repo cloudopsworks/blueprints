@@ -78,5 +78,5 @@ generate "backend" {
   )
 }
 
-terraform_version_constraint  = ">= 1.9 , <=1.12"
-terragrunt_version_constraint = ">= 0.93"
+terraform_version_constraint  = ">= 1.11 , <= 1.13"
+terragrunt_version_constraint = ">= 1.1"
